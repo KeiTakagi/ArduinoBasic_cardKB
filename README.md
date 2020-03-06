@@ -1,5 +1,5 @@
 # CardKeyBoardでArduinoBasicが動作する自作ポケコン
-[M5stak](https://m5stack.com/)用のCardKeyBoardとI2CのOLED(128x32)で、Robin Edwardsさんの[ArduinoBasic](https://github.com/robinhedwards/ArduinoBASIC)が動く自作ポケコンです。80年代の家庭用コンピューターで使われていたBasic言語を実行することができます。I2CのOLED(128x64)をそのまま差し替えると縦に２倍拡大して表示されます。<br>
+[M5stak](https://m5stack.com/)用のCardKeyBoardとI2CのOLED(128x32)で、Robin Edwardsさんの[ArduinoBasic](https://github.com/robinhedwards/ArduinoBASIC)が動く自作ポケコンです。80年代の家庭用コンピューターで使われていたBasic言語を実行することができます。<br>
 [![pocket computer](./img/img001.jpg)](https://youtu.be/O71nmI2AG5k)
 
 ## ToDo
@@ -24,7 +24,7 @@
 20 IMG "F0F0F0F0F0F0"
 ```
 ### Adafruit NeoPixelライブラリを廃止しました
-軽量のフルカラーLEDライブラリ(light_ws2812 V2.4)[https://github.com/cpldcpu/light_ws2812] へ変更しました。
+軽量のフルカラーLEDライブラリ[light_ws2812 V2.4](https://github.com/cpldcpu/light_ws2812)へ変更しました。
 
 ### PRINT関数の表示を改善しました
 PRINT関数で画面右下の描画をした際、1行スクロールしていたのをスクロールしないよう改善しました。
