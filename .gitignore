@@ -1,0 +1,19 @@
+# OS / エディタ生成ファイル
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+
+# Python キャッシュ
+__pycache__/
+*.py[cod]
+*$py.class
+
+# ビルド一時・バックアップファイル
+*.tmp
+*.bak
+*.log
+ArduinoBasic_CardKB/build/
+ExtEEPROM_GameLoader/build/

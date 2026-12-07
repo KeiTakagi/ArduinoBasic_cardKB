@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ArduinoBASIC Web Simulator &amp; Debugger (CardKB + OLED 128×32 / 128×64)</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <!-- ファイル ドラッグ＆ドロップ オーバーレイ -->
+  <div id="dropOverlay" class="drop-overlay" hidden>
+    <div class="drop-overlay-box">
+      <div class="drop-icon">📂</div>
+      <div class="drop-title">BASIC プログラムファイルをドロップしてインポート</div>
+      <div class="drop-sub">文字コード (UTF-8 / Shift_JIS / EUC-JP / UTF-16) と改行コード (CRLF / LF / CR) を自動判別します</div>
+    </div>
+  </div>
+
+  <!-- トップヘッダーバー -->
+  <header class="app-header">
+    <div class="brand-group">
+      <span class="brand-badge">ATmega328P / P-CODE VM · v0.1.0</span>
+      <h1 class="app-title">ArduinoBASIC Pocket Simulator</h1>
+    </div>
+
+    <div class="header-controls">
+      <!-- 表示言語切替 (デフォルト: 日本語) -->
+      <div class="control-group" title="表示言語を切り替え">
+        <label for="langSelect" class="ctrl-label">🌐</label>
+        <select id="langSelect" class="ctrl-select" aria-label="表示言語">
+          <option value="ja" selected>日本語</option>
+          <option value="en">English</option>
+          <option value="zh">简体中文</option>
+          <option value="ko">한국어</option>
+        </select>
+      </div>
+
+      <!-- OLED 解像度切替 -->
+      <div class="control-group" title="OLED ディスプレイの解像度を切り替え">
+        <label for="oledSizeSelect" class="ctrl-label">OLED画面:</label>
+        <select id="oledSizeSelect" class="ctrl-select highlight-select">
+          <option value="32" selected>OLED 128×32 (21桁×4行)</option>
+          <option value="64">OLED 128×64 (21桁×8行)</option>
+        </select>
+      </div>
+
+      <!-- サンプルプログラム読込 -->
+      <div class="control-group">
+        <label for="sampleSelect" class="ctrl-label">サンプル:</label>
+        <select id="sampleSelect" class="ctrl-select">
+          <option value="">-- サンプルを選択 --</option>
+        </select>
+      </div>
+
+      <!-- ファイル入出力・一括編集 -->
+      <div class="btn-cluster">
+        <input type="file" id="fileImportInput" accept=".bas,.txt,.asc,text/plain" hidden>
+        <button type="button" id="btnImportFile" class="btn btn-secondary" title="テキストファイル (.bas / .txt) をインポート (文字コード・改行自動判定)">
+          📂 インポート
+        </button>
+        <button type="button" id="btnOpenEditor" class="btn btn-secondary" title="テキストエディタでプログラムを一括編集・貼り付け">
+          📝 テキスト編集
+        </button>
+        <button type="button" id="btnOpenCharEditor" class="btn btn-secondary" title="IMG コマンド用の 6×8 ドットキャラクターを作成">
+          👾 キャラ作成
+        </button>
+        <button type="button" id="btnExportFile" class="btn btn-secondary" title="現在のプログラムをテキストファイル (.bas) として保存">
+          💾 エクスポート
+        </button>
+        <button type="button" id="btnCopySource" class="btn btn-ghost" title="現在の LIST をクリップボードへコピー">
+          📋 コピー
+        </button>
+        <button type="button" id="btnOpenSpec" class="btn btn-secondary" title="ArduinoBASIC 言語仕様リファレンスを表示 (F1)">
+          📖 言語仕様 <kbd>F1</kbd>
+        </button>
+        <button type="button" id="btnToggleDebug" class="btn btn-debug-toggle is-active" aria-pressed="true" title="デバッグパネルの表示 / 非表示を切り替え (F9)">
+          🐞 デバッグ: 表示中 <kbd>F9</kbd>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- インポート結果・通知バナー -->
+  <div id="ioNoticeBar" class="io-notice-bar" hidden>
+    <span id="ioNoticeText"></span>
+    <div class="io-notice-actions">
+      <button type="button" id="btnIoDetails" class="btn btn-xs btn-secondary" hidden>エラー詳細</button>
+      <button type="button" id="btnCloseNotice" class="btn-close-sm" aria-label="閉じる">✕</button>
+    </div>
+  </div>
+
+  <!-- メイン 2 カラムレイアウト -->
+  <main id="workspaceMain" class="workspace-grid">
+    <!-- ==================== 左ペイン: 実機ポケコン模擬 ==================== -->
+    <section class="hardware-pane" aria-label="ハードウェア模擬パネル">
+      <div class="pocket-device">
+        <!-- デバイス上部ステータス & 表示設定 -->
+        <div class="device-top-bar">
+          <div class="led-indicator-wrap" title="CardKB WS2812 フルカラー LED (Shift:赤 / Sym:緑 / Fn:青)">
+            <span id="ws2812Dot" class="ws2812-dot"></span>
+            <span id="ws2812Label" class="ws2812-label">LED: OFF</span>
+          </div>
+
+          <div class="oled-options">
+            <label class="ctrl-inline" title="OLED 発光色">
+              <span>色:</span>
+              <select id="oledThemeSelect" class="ctrl-select-xs">
+                <option value="cyan" selected>シアンブルー</option>
+                <option value="white">ホワイト</option>
+                <option value="yellow_blue">2色 (黄/青)</option>
+                <option value="amber">アンバー</option>
+              </select>
+            </label>
+            <label class="ctrl-inline" title="画面拡大倍率">
+              <span>倍率:</span>
+              <select id="oledScaleSelect" class="ctrl-select-xs">
+                <option value="2">2x</option>
+                <option value="3" selected>3x</option>
+                <option value="4">4x</option>
+              </select>
+            </label>
+            <label class="ctrl-check" title="ドットマトリクスのグリッド線を表示">
+              <input type="checkbox" id="chkOledGrid" checked>
+              <span>ドット枠</span>
+            </label>
+            <label class="ctrl-check" title="ピエゾブザー音 (キークリック・起動音)">
+              <input type="checkbox" id="chkBuzzer">
+              <span>🔊 音</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- OLED ベゼル -->
+        <div class="oled-bezel" id="oledFocusArea" tabindex="0" title="クリックしてPCキーボードから直接タイピング可能">
+          <div class="oled-header-meta">
+            <span id="oledSpecBadge">I2C SSD1306 / SH1106 — 128×32 (21×4)</span>
+            <span id="cursorCoordBadge">CUR: (0, 0)</span>
+          </div>
+          <div class="oled-canvas-frame">
+            <canvas id="oledCanvas" width="384" height="96"></canvas>
+          </div>
+          <div class="oled-footer-hint">
+            <span>PC入力対応 (`↑↓`:行呼出 / `←→ Home End Del`:行編集 / `ESC`:消去・中断)</span>
+            <button type="button" id="btnColdReset" class="btn btn-xs btn-danger-outline" title="実機電源入れ直し相当のリセット (EEPROMの自動実行も判定)">
+              ↻ 本体リセット
+            </button>
+          </div>
+        </div>
+
+        <!-- クイックコマンド送信バー & ポケコン単体モード用 実行/停止ボタン -->
+        <div class="quick-cmd-bar">
+          <button type="button" id="btnQuickRun" class="btn btn-xs btn-primary" title="プログラムを実行 / 再開 (F5)">▶ 実行</button>
+          <button type="button" id="btnQuickStop" class="btn btn-xs btn-danger-outline" title="プログラムを停止 (ESC)" disabled>⏹ 停止</button>
+          <span class="toolbar-divider"></span>
+          <span class="quick-label">送信:</span>
+          <button type="button" class="btn btn-xs btn-chip" data-quick-cmd="LIST">LIST</button>
+          <button type="button" class="btn btn-xs btn-chip" data-quick-cmd="RUN">RUN</button>
+          <button type="button" class="btn btn-xs btn-chip" data-quick-cmd="CLS">CLS</button>
+          <button type="button" class="btn btn-xs btn-chip" data-quick-cmd="?">?</button>
+          <button type="button" class="btn btn-xs btn-chip" data-quick-cmd="CONT">CONT</button>
+          <button type="button" class="btn btn-xs btn-chip" data-quick-cmd="DIR">DIR</button>
+          <button type="button" class="btn btn-xs btn-chip" data-quick-cmd="NEW">NEW</button>
+        </div>
+
+        <!-- 選択中サンプル・ミニゲームの操作ガイド -->
+        <div id="sampleGuideBanner" class="sample-guide-banner" hidden>
+          <div class="sample-guide-title" id="sampleGuideTitle"></div>
+          <div class="sample-guide-desc" id="sampleGuideDesc"></div>
+        </div>
+
+        <!-- M5Stack CardKB オンスクリーンキーボード -->
+        <div class="cardkb-board" aria-label="CardKB キーマトリクス">
+          <div class="cardkb-header">
+            <span class="cardkb-title">M5Stack CardKB Matrix</span>
+            <span id="modStateBadge" class="mod-badge">Mode: 通常 (修飾クリック=1文字 / ダブルクリック=ロック)</span>
+          </div>
+          <div id="cardkbRows" class="cardkb-rows"></div>
+          <div class="cardkb-mod-row">
+            <button type="button" id="btnModShift" class="cardkb-key key-mod key-mod-shift" data-mod="shift">
+              <span class="mod-dot dot-red"></span>SHIFT
+            </button>
+            <button type="button" id="btnModSym" class="cardkb-key key-mod key-mod-sym" data-mod="sym">
+              <span class="mod-dot dot-green"></span>SYM
+            </button>
+            <button type="button" id="btnModFn" class="cardkb-key key-mod key-mod-fn" data-mod="fn">
+              <span class="mod-dot dot-blue"></span>FN
+            </button>
+            <span class="cardkb-mod-note">※PCのキーボードでもそのまま全記号・大文字小文字を入力できます</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 右ペイン: ステップ実行 & デバッガ ==================== -->
+    <section id="debuggerPane" class="debugger-pane" aria-label="デバッグおよびステップ実行パネル">
+      <!-- ステップ実行コントロールバー -->
+      <div class="debug-toolbar">
+        <div class="run-status-pill" id="runStatePill" data-state="idle">
+          <span class="status-dot"></span>
+          <span id="runStateText">IDLE (待機中)</span>
+        </div>
+
+        <div class="step-buttons">
+          <button type="button" id="btnDebugRun" class="btn btn-primary" title="実行 / 再開 (F5)">
+            ▶ 実行 <kbd>F5</kbd>
+          </button>
+          <button type="button" id="btnDebugPause" class="btn btn-warning" title="一時停止 (F6)" disabled>
+            ⏸ 一時停止 <kbd>F6</kbd>
+          </button>
+          <button type="button" id="btnDebugStop" class="btn btn-danger-outline" title="実行中断 / ESC送信" disabled>
+            ⏹ 停止
+          </button>
+
+          <span class="toolbar-divider"></span>
+
+          <button type="button" id="btnStepStmt" class="btn btn-step" title="マルチステートメント(:)も1文ずつ実行 (F10)">
+            ⏭ 1文Step <kbd>F10</kbd>
+          </button>
+          <button type="button" id="btnStepLine" class="btn btn-step" title="次の行番号へ進むまで実行 (F11)">
+            ⤵ 1行Step <kbd>F11</kbd>
+          </button>
+          <button type="button" id="btnStepOver" class="btn btn-step" title="GOSUB サブルーチンを一気に通過して次の文で停止 (Shift+F10)">
+            ⤴ Step Over
+          </button>
+          <button type="button" id="btnStepOut" class="btn btn-step" title="現在の GOSUB から RETURN するまで実行 (Shift+F11)">
+            ⏫ Step Out
+          </button>
+
+          <!-- PAUSE / キー待ち中の補助ボタン -->
+          <button type="button" id="btnSkipPause" class="btn btn-xs btn-warning" hidden>
+            ⏩ PAUSE待機スキップ
+          </button>
+          <button type="button" id="btnReleaseKeyWait" class="btn btn-xs btn-warning" hidden>
+            ⏎ キー待ち送り
+          </button>
+        </div>
+
+        <div class="speed-control">
+          <label for="speedSelect" class="ctrl-label">実行速度:</label>
+          <select id="speedSelect" class="ctrl-select-xs">
+            <option value="turbo">最高速 (Turbo)</option>
+            <option value="mcu" selected>実機相当 (8MHz近似)</option>
+            <option value="slow20">スロー (20文/秒)</option>
+            <option value="slow5">スロー (5文/秒)</option>
+            <option value="slow1">超スロー (1.2文/秒)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- ソースコード & ブレークポイントビューア -->
+      <div class="source-panel">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <h2 class="panel-title">BASIC プログラム &amp; ブレークポイント</h2>
+            <span id="progStatsBadge" class="meta-badge">0 行 / 0 B (空き 1280 B)</span>
+          </div>
+          <div class="panel-actions">
+            <span class="hint-text">左端(●): BP切替 / コードクリック: 下欄へ引用編集 / 条件: 条件式設定</span>
+            <button type="button" id="btnClearBreakpoints" class="btn btn-xs btn-ghost">BP全解除</button>
+          </div>
+        </div>
+
+        <div id="sourceListContainer" class="source-list" role="region" aria-label="プログラムリスト">
+          <div class="empty-state">プログラムは空です。上の「サンプル」選択、「📂 インポート」、「📝 テキスト編集」、または左のキーボードから入力してください。</div>
+        </div>
+
+        <!-- 1行クイック入力・書き換えバー -->
+        <form id="singleLineForm" class="single-line-form" autocomplete="off">
+          <input type="text" id="singleLineInput" class="single-line-input"
+                 placeholder="BASIC 行またはコマンドを入力して Enter (例: 10 PRINT &quot;HELLO&quot; / LIST / RUN)">
+          <button type="submit" class="btn btn-secondary btn-sm">送信</button>
+        </form>
+      </div>
+
+      <!-- デバッガ下部タブパネル -->
+      <div class="inspector-panel">
+        <div class="tab-bar" role="tablist" aria-label="デバッグ詳細タブ">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-vars" id="tabBtnVars" data-tab="vars">
+            変数・配列 Watch
+          </button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-stack" id="tabBtnStack" data-tab="stack">
+            スタック・FORループ
+          </button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-mem" id="tabBtnMem" data-tab="mem">
+            メモリ 1280B マップ
+          </button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-eeprom" id="tabBtnEeprom" data-tab="eeprom">
+            EEPROM (1KB/32KB)
+          </button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-gpio" id="tabBtnGpio" data-tab="gpio">
+            式評価・GPIO・トレース
+          </button>
+        </div>
+
+        <!-- Tab 1: 変数・配列 Watch -->
+        <div id="tab-vars" class="tab-content active" role="tabpanel" aria-labelledby="tabBtnVars">
+          <div class="vars-split">
+            <div>
+              <h3 class="sub-heading">P-CODE 数値スロット変数 (最大63個 / 値をダブルクリックまたは編集ボタンで変更可)</h3>
+              <div id="slotVarsContainer" class="table-wrap"></div>
+            </div>
+            <div>
+              <h3 class="sub-heading">動的変数・文字列・多次元配列 (DIM)</h3>
+              <div id="dynVarsContainer" class="table-wrap"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: スタック・FORループ -->
+        <div id="tab-stack" class="tab-content" role="tabpanel" aria-labelledby="tabBtnStack" hidden>
+          <div class="vars-split">
+            <div>
+              <h3 class="sub-heading">アクティブ FOR〜NEXT ループ制御フレーム</h3>
+              <div id="forStackContainer" class="table-wrap"></div>
+            </div>
+            <div>
+              <h3 class="sub-heading">GOSUB コールスタック &amp; CONT 再開位置</h3>
+              <div id="gosubStackContainer" class="table-wrap"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: メモリ 1280B マップ & 16進ダンプ -->
+        <div id="tab-mem" class="tab-content" role="tabpanel" aria-labelledby="tabBtnMem" hidden>
+          <div class="mem-summary-row" id="memSummaryRow"></div>
+          <div class="mem-bar" id="memVisualBar" title="mem[0..1407] の領域配分"></div>
+          <div class="mem-legend" id="memLegend"></div>
+          <div class="hex-controls">
+            <span class="sub-heading-inline">mem[0..1407] 16進ダンプ (色分け対応: P-CODE 変数スロット 0x80|slot・行オフセット分岐も可視化)</span>
+            <label class="ctrl-check">
+              <input type="checkbox" id="chkHexOnlyUsed" checked>
+              <span>空き領域の中間行を省略表示</span>
+            </label>
+          </div>
+          <div id="hexDumpContainer" class="hex-dump"></div>
+        </div>
+
+        <!-- Tab 4: 内蔵 1KB / 外付け 32KB EEPROM -->
+        <div id="tab-eeprom" class="tab-content" role="tabpanel" aria-labelledby="tabBtnEeprom" hidden>
+          <div class="eeprom-grid">
+            <div class="eeprom-card">
+              <div class="eeprom-card-head">
+                <h3 class="sub-heading">内蔵 EEPROM (1,024 B / 上限 1,021 B)</h3>
+                <span id="intEepromBadge" class="meta-badge">未保存</span>
+              </div>
+              <p class="eeprom-desc">`SAVE` / `SAVE+` (起動時自動実行) / `LOAD` が使用する ATmega328P 内蔵領域です。</p>
+              <div class="btn-cluster">
+                <button type="button" id="btnIntSave" class="btn btn-xs btn-secondary">SAVE (保存)</button>
+                <button type="button" id="btnIntSaveAuto" class="btn btn-xs btn-secondary">SAVE+ (自動実行付)</button>
+                <button type="button" id="btnIntLoad" class="btn btn-xs btn-secondary">LOAD (読込)</button>
+                <button type="button" id="btnIntExportEep" class="btn btn-xs btn-primary" title="avrdude / avrdude-GUI 対応の Intel HEX (.eep) 形式で保存">.eep書出 (HEX)</button>
+                <button type="button" id="btnIntExportBin" class="btn btn-xs btn-ghost" title="1KB 生バイナリイメージ保存">.bin書出</button>
+                <button type="button" id="btnIntImportBin" class="btn btn-xs btn-ghost" title=".eep (Intel HEX) または .bin (生バイナリ) を自動判別して読込">.eep/.bin読込</button>
+                <input type="file" id="intBinInput" accept=".eep,.hex,.bin,text/plain,application/octet-stream" hidden>
+                <button type="button" id="btnIntClear" class="btn btn-xs btn-danger-outline">消去</button>
+              </div>
+
+              <!-- USBasp / avrdude ワンクリックコマンドコピー -->
+              <div class="usbasp-box">
+                <div class="usbasp-head">
+                  <span class="usbasp-title">🔌 USBasp 実機書込コマンド (`-D` 本体消去防止付)</span>
+                  <select id="usbaspCmdSelect" class="ctrl-select-xs" aria-label="USBasp コマンド種別">
+                    <option value="eep_write" selected>EEPROMのみ書込 (.eep / 推奨)</option>
+                    <option value="bin_write">EEPROMのみ書込 (.bin / Raw)</option>
+                    <option value="both_write">本体(.hex)+EEPROM(.eep)同時書込</option>
+                    <option value="eep_read">実機EEPROM吸出 (backup_1kb.eep)</option>
+                  </select>
+                </div>
+                <div class="usbasp-cmd-row">
+                  <code id="usbaspCmdPreview" class="usbasp-cmd-code">avrdude -c usbasp -p m328p -B 4 -D -U eeprom:w:internal_eeprom_1kb.eep:i</code>
+                  <button type="button" id="btnCopyUsbaspCmd" class="btn btn-xs btn-secondary" title="コマンドをクリップボードにコピー">📋 コピー</button>
+                </div>
+                <div class="usbasp-note">
+                  avrdude-GUI設定: Programmer=<code>usbasp</code> / Device=<code>ATmega328P(m328p)</code> / EEPROM=<code>.eep</code> / Option=<code>-B 4 -D</code>（※3.3Vジャンパ確認・書込中はキー非接触）
+                </div>
+              </div>
+            </div>
+
+            <div class="eeprom-card">
+              <div class="eeprom-card-head">
+                <h3 class="sub-heading">外付け I2C EEPROM 24LC256 (32,768 B)</h3>
+                <label class="ctrl-check">
+                  <input type="checkbox" id="chkExtEepromEnabled" checked>
+                  <span>接続有効</span>
+                </label>
+              </div>
+              <div class="ext-save-bar">
+                <input type="text" id="extSaveNameInput" maxlength="8" class="input-xs" placeholder="ファイル名(最大8文字)">
+                <button type="button" id="btnExtSave" class="btn btn-xs btn-secondary">SAVE "名前"</button>
+                <button type="button" id="btnExtLoadAllGames" class="btn btn-xs btn-secondary" title="収録ミニゲーム＆マンデルブロー全25本を小文字ファイル名で外付けEEPROMへ一括セット">🎮 全25本登録</button>
+                <button type="button" id="btnExtExportIno" class="btn btn-xs btn-primary" title="現在の外付けEEPROM内容を実機24LC256へ一括書き込みするArduinoスケッチ(.ino)を出力">⚡ 24LC256書込スケッチ(.ino)</button>
+              </div>
+              <div class="btn-cluster" style="margin-bottom: 8px;">
+                <button type="button" id="btnExtExportEep" class="btn btn-xs btn-ghost" title="avrdude互換 Intel HEX (.eep) 保存">.eep書出</button>
+                <button type="button" id="btnExtExportBin" class="btn btn-xs btn-ghost" title="32KB 生バイナリイメージ保存">.bin書出</button>
+                <button type="button" id="btnExtImportBin" class="btn btn-xs btn-ghost" title=".eep (Intel HEX) または .bin (生バイナリ) を自動判別して読込">.eep/.bin読込</button>
+                <input type="file" id="extBinInput" accept=".eep,.hex,.bin,text/plain,application/octet-stream" hidden>
+                <button type="button" id="btnExtFormat" class="btn btn-xs btn-danger-outline">全フォーマット</button>
+              </div>
+              <div id="extFilesContainer" class="table-wrap"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 5: ウォッチ式評価・GPIO・トレースログ -->
+        <div id="tab-gpio" class="tab-content" role="tabpanel" aria-labelledby="tabBtnGpio" hidden>
+          <div class="vars-split">
+            <div>
+              <h3 class="sub-heading">カスタム Watch 式評価 (副作用なしで現在の変数・関数式を計算)</h3>
+              <form id="watchAddForm" class="ext-save-bar" autocomplete="off">
+                <input type="text" id="watchExprInput" class="input-xs flex-1" placeholder="例: A * 2 + 1 / LEFT$(A$, 3) / SIN(R)">
+                <button type="submit" class="btn btn-xs btn-secondary">追加</button>
+              </form>
+              <div id="watchListContainer" class="table-wrap"></div>
+
+              <div class="gpio-header-row">
+                <h3 class="sub-heading">仮想 GPIO パネル (`PIN` / `PINMODE` / `PINREAD` / `ANALOGRD`)</h3>
+                <label class="ctrl-check">
+                  <input type="checkbox" id="chkGpioEnabled">
+                  <span>GPIO命令を有効化 (`#define GPIO 1`)</span>
+                </label>
+              </div>
+              <div id="gpioPinsContainer" class="gpio-grid"></div>
+            </div>
+
+            <div>
+              <div class="gpio-header-row">
+                <h3 class="sub-heading">実行トレースログ (直近 200 件)</h3>
+                <div class="btn-cluster">
+                  <label class="ctrl-check">
+                    <input type="checkbox" id="chkTraceEnabled">
+                    <span>記録ON</span>
+                  </label>
+                  <button type="button" id="btnClearTrace" class="btn btn-xs btn-ghost">クリア</button>
+                </div>
+              </div>
+              <div id="traceLogContainer" class="trace-log">トレース記録を ON にすると、実行された行番号とブレークポイント履歴を表示します。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== モーダル 1: テキスト一括編集 / 貼り付けインポート ==================== -->
+  <dialog id="editorDialog" class="app-dialog">
+    <div class="dialog-header">
+      <h2 class="dialog-title">BASIC プログラム テキスト一括編集</h2>
+      <button type="button" id="btnCloseEditorDialog" class="btn-close-sm" aria-label="閉じる">✕</button>
+    </div>
+    <div class="dialog-body">
+      <p class="dialog-desc">
+        行番号付きの BASIC プログラムを直接編集・貼り付けできます。改行コード（CRLF / LF / CR）は自動判別されます。
+      </p>
+      <textarea id="programTextarea" class="code-textarea" rows="16" spellcheck="false"
+                placeholder="10 CLS&#10;20 PRINT &quot;HELLO WORLD&quot;"></textarea>
+      <div class="dialog-options-row">
+        <label class="ctrl-check">
+          <input type="checkbox" id="chkClearBeforeApply" checked>
+          <span>既存のプログラムをクリア (NEW) してから反映</span>
+        </label>
+        <label class="ctrl-check" title="実機の1行バイト長上限は255B(空きメモリまで)です">
+          <input type="checkbox" id="chkStrict64B" checked>
+          <span>実機互換の1行長上限 (255B) を厳密チェック</span>
+        </label>
+      </div>
+      <div id="editorErrorBox" class="dialog-error-box" hidden></div>
+    </div>
+    <div class="dialog-footer">
+      <button type="button" id="btnCancelEditor" class="btn btn-ghost">キャンセル</button>
+      <button type="button" id="btnApplyEditor" class="btn btn-primary">メモリへ反映 (インポート)</button>
+    </div>
+  </dialog>
+
+  <!-- ==================== モーダル 2: エクスポート設定 ==================== -->
+  <dialog id="exportDialog" class="app-dialog dialog-sm">
+    <div class="dialog-header">
+      <h2 class="dialog-title">テキストファイルへエクスポート</h2>
+      <button type="button" id="btnCloseExportDialog" class="btn-close-sm" aria-label="閉じる">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="form-field">
+        <label for="exportFilenameInput">ファイル名:</label>
+        <input type="text" id="exportFilenameInput" class="single-line-input" value="program.bas">
+      </div>
+      <div class="form-field">
+        <label for="exportEncodingSelect">文字コード:</label>
+        <select id="exportEncodingSelect" class="ctrl-select">
+          <option value="utf8" selected>UTF-8 (BOMなし) - 標準</option>
+          <option value="utf8bom">UTF-8 (BOM付き) - Excel/旧メモ帳互換</option>
+        </select>
+      </div>
+      <div class="form-field">
+        <label for="exportEolSelect">改行コード (インポート時に自動追従):</label>
+        <select id="exportEolSelect" class="ctrl-select">
+          <option value="LF" selected>LF (\n) - 標準</option>
+          <option value="CRLF">CRLF (\r\n) - Windows向け</option>
+          <option value="CR">CR (\r) - レトロ環境向け</option>
+        </select>
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <button type="button" id="btnCancelExport" class="btn btn-ghost">キャンセル</button>
+      <button type="button" id="btnConfirmExport" class="btn btn-primary">💾 ダウンロード保存</button>
+    </div>
+  </dialog>
+
+  <!-- ==================== モーダル 3: 条件付きブレークポイント & エラー詳細 ==================== -->
+  <dialog id="bpDialog" class="app-dialog dialog-sm">
+    <div class="dialog-header">
+      <h2 class="dialog-title" id="bpDialogTitle">ブレークポイント条件設定</h2>
+      <button type="button" id="btnCloseBpDialog" class="btn-close-sm" aria-label="閉じる">✕</button>
+    </div>
+    <div class="dialog-body">
+      <p class="dialog-desc">
+        指定した BASIC 条件式が真（0以外）のときだけ該当行で一時停止します。空欄にすると無条件で停止します。
+      </p>
+      <div class="form-field">
+        <label for="bpConditionInput">条件式 (例: <code>I >= 5</code>, <code>A = 10 AND B &gt; 0</code>):</label>
+        <input type="text" id="bpConditionInput" class="single-line-input" placeholder="空欄で常時停止">
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <button type="button" id="btnRemoveBp" class="btn btn-danger-outline">削除</button>
+      <button type="button" id="btnSaveBp" class="btn btn-primary">保存</button>
+    </div>
+  </dialog>
+
+  <dialog id="ioErrorsDialog" class="app-dialog">
+    <div class="dialog-header">
+      <h2 class="dialog-title">インポート診断レポート</h2>
+      <button type="button" id="btnCloseIoErrors" class="btn-close-sm" aria-label="閉じる">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div id="ioErrorsList" class="dialog-error-box"></div>
+    </div>
+    <div class="dialog-footer">
+      <button type="button" id="btnOkIoErrors" class="btn btn-primary">閉じる</button>
+    </div>
+  </dialog>
+
+  <!-- ==================== モーダル 4: 言語仕様リファレンス ==================== -->
+  <dialog id="specDialog" class="app-dialog dialog-lg">
+    <div class="dialog-header">
+      <h2 class="dialog-title">📖 ArduinoBASIC (CardKB + OLED 版) 言語仕様リファレンス</h2>
+      <button type="button" id="btnCloseSpecDialog" class="btn-close-sm" aria-label="閉じる">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="spec-search-bar">
+        <input type="search" id="specSearchInput" class="single-line-input"
+               placeholder="コマンド・関数・キーワードで絞り込み (例: IMG, FOR, INKEY$, RND, EEPROM, エラー)">
+        <div class="spec-cat-pills" id="specCategoryPills">
+          <button type="button" class="btn btn-xs btn-chip is-selected" data-spec-cat="all">すべて</button>
+          <button type="button" class="btn btn-xs btn-chip" data-spec-cat="core">基本・型</button>
+          <button type="button" class="btn btn-xs btn-chip" data-spec-cat="ctrl">制御・変数</button>
+          <button type="button" class="btn btn-xs btn-chip" data-spec-cat="hw">画面・EEPROM</button>
+          <button type="button" class="btn btn-xs btn-chip" data-spec-cat="fn">演算・関数</button>
+          <button type="button" class="btn btn-xs btn-chip" data-spec-cat="keys">操作・エラー</button>
+        </div>
+      </div>
+      <div id="specBodyContainer" class="spec-body"></div>
+    </div>
+    <div class="dialog-footer">
+      <span class="hint-text" style="margin-right:auto">※コード例をクリックすると、1行入力欄へコピーしてすぐ試せます</span>
+      <button type="button" id="btnOkSpecDialog" class="btn btn-primary">閉じる</button>
+    </div>
+  </dialog>
+
+  <!-- ==================== モーダル 5: キャラクターエディター (6x8 IMG) ==================== -->
+  <dialog id="charEditorDialog" class="app-dialog">
+    <div class="dialog-header">
+      <h2 class="dialog-title">👾 キャラクターエディター（6×8 ドット / IMG コマンド用）</h2>
+      <button type="button" id="btnCloseCharEditor" class="btn-close-sm" aria-label="閉じる">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="char-editor-layout">
+        <!-- 左: 6x8 ドットグリッド -->
+        <div class="char-grid-panel">
+          <div class="char-grid-caption">クリック / ドラッグで描画（6列 × 8行）</div>
+          <div id="charPixelGrid" class="char-pixel-grid" role="grid" aria-label="6x8 キャラクタードットグリッド"></div>
+        </div>
+
+        <!-- 右: プレビュー・ツール・HEX出力 -->
+        <div class="char-side-panel">
+          <div class="char-preview-row">
+            <div class="char-preview-box">
+              <div class="char-sub-label">プレビュー</div>
+              <canvas id="charPreviewCanvas" width="48" height="64"></canvas>
+            </div>
+            <div class="char-preset-box">
+              <label for="charPresetSelect" class="char-sub-label">サンプル読込:</label>
+              <select id="charPresetSelect" class="ctrl-select char-preset-select">
+                <option value="">-- 選択 --</option>
+                <option value="3C7EFFFFFF7E">ブロック (丸)</option>
+                <option value="247EDB7E2442">インベーダー風</option>
+                <option value="30783C1E3C78">ハート</option>
+                <option value="3C42A581A542">スマイル</option>
+                <option value="183C7EFF1818">矢印</option>
+                <option value="010204081020">斜線 (README例)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="char-tools-section">
+            <div class="char-sub-label">編集ツール / 1ドット移動</div>
+            <div class="char-tools-grid">
+              <button type="button" id="btnCharClear" class="btn btn-xs btn-secondary">クリア</button>
+              <button type="button" id="btnCharInvert" class="btn btn-xs btn-secondary">白黒反転</button>
+              <button type="button" id="btnCharFlipH" class="btn btn-xs btn-secondary">左右反転</button>
+              <button type="button" id="btnCharFlipV" class="btn btn-xs btn-secondary">上下反転</button>
+              <button type="button" id="btnCharShiftL" class="btn btn-xs btn-ghost">← 左</button>
+              <button type="button" id="btnCharShiftU" class="btn btn-xs btn-ghost">↑ 上</button>
+              <button type="button" id="btnCharShiftD" class="btn btn-xs btn-ghost">↓ 下</button>
+              <button type="button" id="btnCharShiftR" class="btn btn-xs btn-ghost">→ 右</button>
+            </div>
+          </div>
+
+          <div class="form-field" style="margin-bottom: 6px;">
+            <label for="charHexInput" class="char-sub-label">16進コード (12桁・2桁で縦1列):</label>
+            <input type="text" id="charHexInput" class="single-line-input" maxlength="12" spellcheck="false" placeholder="例: 3C7EFFFFFF7E">
+          </div>
+          <div class="char-cmd-preview">
+            <span class="char-sub-label">コマンド:</span>
+            <code id="charCmdCode" class="char-cmd-code">IMG "000000000000"</code>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <button type="button" id="btnCharTestOled" class="btn btn-secondary" title="現在のカーソル位置にテスト描画">📺 OLEDにテスト描画</button>
+      <button type="button" id="btnCharCopyCmd" class="btn btn-secondary">📋 コマンドコピー</button>
+      <button type="button" id="btnCharToInput" class="btn btn-primary">📝 入力欄へセット</button>
+      <button type="button" id="btnOkCharEditor" class="btn btn-ghost">閉じる</button>
+    </div>
+  </dialog>
+
+  <!-- スクリプト読み込み (file:// 直接起動でも CORS エラーにならないクラシック順序読込) -->
+  <script src="js/i18n.js"></script>
+  <script src="js/eeprom.js"></script>
+  <script src="js/basic-engine.js"></script>
+  <script src="js/hardware.js"></script>
+  <script src="js/encoding.js"></script>
+  <script src="js/samples.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
