@@ -118,35 +118,37 @@ static const uint8_t font[] PROGMEM = {
 };
 
 // コマンド列の送信開始（制御バイト 0x00 = 以降すべてコマンド）
-static void beginCommands(void) {
-  i2c_start(OLED_ADDR, false);
-  i2c_write(0x00);
+static __attribute__((noinline)) bool beginCommands(void) {
+  if (!i2c_start(OLED_ADDR, false)) return false;
+  return i2c_write(0x00);
 }
 
 // ピクセル列単位（0〜131）で描画開始位置を設定し、データ送信を開始する
-static void beginRawData(uint8_t pixelCol, uint8_t row) {
-  beginCommands();
+static __attribute__((noinline)) bool beginRawData(uint8_t pixelCol, uint8_t row) {
+  if (!beginCommands()) {
+    i2c_stop();
+    return false;
+  }
   i2c_write(0xB0 + row);                    // ページ（行）アドレス
   i2c_write(0x10 | (pixelCol >> 4));        // 列アドレス上位 4bit
   i2c_write(pixelCol & 0x0F);               // 列アドレス下位 4bit
   i2c_stop();
-  i2c_start(OLED_ADDR, false);
-  i2c_write(0x40);                          // 制御バイト 0x40 = 以降すべて表示データ
+  if (!i2c_start(OLED_ADDR, false) || !i2c_write(0x40)) {
+    i2c_stop();
+    return false;
+  }
+  return true;                              // 制御バイト 0x40 = 以降すべて表示データ
 }
 
 // 文字桁単位（1 文字 = 6 ドット）でデータ送信を開始する
 // SH1106（132 ドット幅）でも中央に収まるよう 2 ドット右へオフセットしている
-static inline void beginData(uint8_t col, uint8_t row) {
-  beginRawData(col * 6 + 2, row);
+static inline bool beginData(uint8_t col, uint8_t row) {
+  return beginRawData(col * 6 + 2, row);
 }
 
 // 1 文字（6 ドット分）のビットマップを I2C へ送る。invertMask = 0x7F で白黒反転（カーソル）
 static void writeGlyph(uint8_t c, uint8_t invertMask) {
-  if (c <= ' ' || c > 0x7F) {
-    for (uint8_t i = 0; i < 5; i++) i2c_write(invertMask);
-    i2c_write(0x00);
-    return;
-  }
+  if (c < ' ' || c > 0x7F) c = ' ';
   const uint8_t *g = &font[(c - 0x20) * 5];
   for (uint8_t i = 0; i < 5; i++) i2c_write(pgm_read_byte(g + i) ^ invertMask);
   i2c_write(0x00);                              // 文字間の 1 ドット余白
@@ -186,41 +188,56 @@ void oled_init(void) {
     0xA6                // 通常表示（0xA7 で白黒反転）
   };
   i2c_init();
-  beginCommands();
-  for (uint8_t i = 0; i < sizeof(initSeq); i++)
-    i2c_write(pgm_read_byte(&initSeq[i]));
+  if (beginCommands()) {
+    for (uint8_t i = 0; i < sizeof(initSeq); i++)
+      i2c_write(pgm_read_byte(&initSeq[i]));
+  }
   i2c_stop();
   oled_clear();         // 表示 ON 前に VRAM を消去し、起動時のゴミ表示を防ぐ
-  beginCommands();
-  i2c_write(0xAF);      // 表示 ON
+  if (beginCommands()) {
+    i2c_write(0xAF);    // 表示 ON
+  }
   i2c_stop();
 }
 
 void oled_clear(void) {
   // 左右の余白（列 0〜1 等）も含め、全ページのピクセル列 0〜131 を確実に消去する
   for (uint8_t row = 0; row < OLED_ROWMAX; row++) {
-    beginRawData(0, row);
+    if (!beginRawData(0, row)) return;
     for (uint8_t i = 0; i < 132; i++) i2c_write(0x00);
     i2c_stop();
   }
 }
 
 void oled_drawChar(uint8_t col, uint8_t row, char c, bool invert) {
-  beginData(col, row);
+  if (!beginData(col, row)) return;
   writeGlyph((uint8_t)c, invert ? 0x7F : 0x00);
   i2c_stop();
 }
 
-void oled_drawLine(uint8_t row, const char *text, uint8_t cursorCol) {
-  beginData(0, row);
-  for (uint8_t x = 0; x < OLED_COLMAX; x++) {
+void oled_drawSpan(uint8_t row, const char *text, uint8_t fromCol, uint8_t toCol, uint8_t cursorCol) {
+  if (fromCol > toCol || toCol >= OLED_COLMAX) return;
+  if (!beginData(fromCol, row)) return;
+  for (uint8_t x = fromCol; x <= toCol; x++) {
     writeGlyph((uint8_t)text[x], (x == cursorCol) ? 0x7F : 0x00);
   }
   i2c_stop();
 }
 
+void oled_drawLine(uint8_t row, const char *text, uint8_t cursorCol) {
+  oled_drawSpan(row, text, 0, OLED_COLMAX - 1, cursorCol);
+}
+
 void oled_drawImg(uint8_t col, uint8_t row, const uint8_t *img) {
-  beginData(col, row);
+  if (!beginData(col, row)) return;
   for (uint8_t i = 0; i < 6; i++) i2c_write(img[i]);
+  i2c_stop();
+}
+
+void oled_setContrast(uint8_t contrast) {
+  if (beginCommands()) {
+    i2c_write(0x81);
+    i2c_write(contrast);
+  }
   i2c_stop();
 }

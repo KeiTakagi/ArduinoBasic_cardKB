@@ -73,9 +73,9 @@ avrdude -c usbasp -p m328p -B 4 -U flash:w:ArduinoBasic_CardKB\ArduinoBasic_Card
 
 ### 手順 3：実機で起動する
 
-1. 電源を入れると `Arduino BASIC` / `1280 bytes free` が表示されます。
-2. `DIR` と入力して `Enter` を押すと、**2 列ページ選択メニュー**が開きます。
-3. `↑` `↓` `←` `→` でプログラムを選び、**`Enter` で即 `LOAD`＋`RUN`**、**`Space` で `LOAD` のみ**、**`ESC` で終了**します。
+1. 電源を入れると `Arduino BASIC` / `1280 bytes free` が表示されます（`SAVE+` の自動実行を止めたい場合は電源投入時に `ESC` キーを押したまま起動してください）。
+2. `DIR` と入力して `Enter` を押すと、**2 列ページ選択メニュー**が開きます（ヘッダに空き容量と選択中ファイルサイズを表示）。
+3. `↑` `↓` `←` `→` で移動、`Fn+←`/`→`・`TAB` でページ切替、**`Enter` で即 `LOAD`＋`RUN`**、**`Space` で `LOAD` のみ**、**`Shift+DEL` で確認付き削除**、**`ESC` で終了**します。
 
 ---
 

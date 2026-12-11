@@ -18,5 +18,6 @@
 void    flashOn(uint8_t r, uint8_t g, uint8_t b);
 void    keybordSetup(void);
 uint8_t getChar(uint8_t delay_time);
+bool    cardkb_isEscPressed(void);          // 起動時セーフモード用（ESC 押下判定）
 
 #endif

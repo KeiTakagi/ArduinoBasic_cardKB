@@ -4,8 +4,8 @@
  *
  * 再現仕様:
  *  - 1,280 バイト単一メモリ配列 mem[] (DataView リトルエンディアン + IEEE754 単精度 float32)
- *  - In-Place P-CODE リンカ (0x80|slot 単純数値変数スロット最大63個, PCODE_LINE_ADDR 定数行オフセット分岐)
- *  - FOR 専用フレーム再利用 (12B) / GOSUB スタック (4B) / 動的変数・多次元数値配列・文字列配列
+ *  - In-Place P-CODE リンカ (0x80|slot 単純数値変数スロット6B・最大63個, PCODE_LINE_ADDR 定数行オフセット分岐)
+ *  - FOR 専用フレーム再利用 (12B) / GOSUB スタック (3B) / 動的変数・多次元数値配列・文字列配列
  *  - 1文単位・1行単位・Step Over・Step Out・条件付きブレークポイント・ウォッチ式評価・実行中変数のライブ編集
  */
 (function (global) {
@@ -14,7 +14,7 @@
   const MEMORY_SIZE = 1280;
   const TOKEN_BUF_SIZE = 255;
   const MAX_IDENT_LEN = 8;
-  const MAX_NUMBER_LEN = 10;
+  const MAX_NUMBER_LEN = 14;
   const DIRECT_LINE_OFF = 0xFFFF;
 
   // ---- トークン番号 (basic.h と完全一致) ----
@@ -93,12 +93,14 @@
     EXP: 69,
     SQRT: 70,
     LOG: 71,
-    IMG: 72
+    IMG: 72,
+    ASC: 73,
+    CHR: 74
   };
 
   const FIRST_NON_ALPHA_TOKEN = 8;
   const FIRST_IDENT_TOKEN = 23;
-  const LAST_IDENT_TOKEN = 72;
+  const LAST_IDENT_TOKEN = 74;
 
   const PCODE_VAR_BASE = 0x80;
   const PCODE_VAR_MASK = 0x3F;
@@ -167,7 +169,7 @@
     'AND', 'OR', 'NOT', 'PRINT', 'LET', 'LIST', 'RUN', 'GOTO', 'REM', 'STOP', 'INPUT', 'CONT', 'IF', 'THEN',
     'LEN', 'VAL', 'RND', 'INT', 'STR$', 'FOR', 'TO', 'STEP', 'NEXT', 'MOD', 'NEW', 'GOSUB', 'RETURN', 'DIM',
     'LEFT$', 'RIGHT$', 'MID$', 'CLS', 'PAUSE', 'POSITION', 'PIN', 'PINMODE', 'INKEY$', 'SAVE', 'LOAD',
-    'PINREAD', 'ANALOGRD', 'DIR', 'DELETE', 'SIN', 'COS', 'TAN', 'EXP', 'SQRT', 'LOG', 'IMG'
+    'PINREAD', 'ANALOGRD', 'DIR', 'DELETE', 'SIN', 'COS', 'TAN', 'EXP', 'SQRT', 'LOG', 'IMG', 'ASC', 'CHR$'
   ];
 
   const TKN_ARGS_NUM_MASK = 0x03;
@@ -192,23 +194,24 @@
     P_, P_, P_, P_, P_, 0, P_, P_,
     1, 1, P_, P_,
     1, 1, 1, 1, 1, 1,
-    P_
+    P_,
+    1 | S1, 1 | RS
   ];
 
-  // スロット・FOR・動的変数の定数
-  const SLOT_SIZE = 8;
+  // スロット・FOR・動的変数の定数（basic.cpp と完全一致）
+  const SLOT_SIZE = 6;
   const MAX_NUM_SLOTS = 63;
-  const SLOT_INIT = 0x01;
-  const SLOT_FOR_ACTIVE = 0x02;
+  const SLOT_INIT = 0x40;
+  const SLOT_FOR_ACTIVE = 0x80;
   const FOR_FRAME_SIZE = 12;
-  const GOSUB_ENTRY_SIZE = 4;
+  const GOSUB_ENTRY_SIZE = 3;
 
   const VAR_TYPE_NUM       = 0x01;
   const VAR_TYPE_FORNEXT   = 0x02;
   const VAR_TYPE_NUM_ARRAY = 0x04;
   const VAR_TYPE_STRING    = 0x08;
   const VAR_TYPE_STR_ARRAY = 0x10;
-  const DYN_FOR_SIZE       = 16;
+  const DYN_FOR_SIZE       = 15;
 
   const ERROR_MASK  = 0x0FFF;
   const TYPE_MASK   = 0xF000;
@@ -226,7 +229,7 @@
    */
   function formatBasicFloat(val) {
     const f = f32(val);
-    if (!Number.isFinite(f)) return f > 0 ? 'INF' : (f < 0 ? '-INF' : 'NAN');
+    if (!Number.isFinite(f)) return f > 0 ? 'Inf' : (f < 0 ? '-Inf' : 'NaN');
     if (Object.is(f, -0) || f === 0) return '0';
     if (f >= -1000000.0 && f <= 1000000.0) {
       const iv = Math.trunc(f);
@@ -390,8 +393,19 @@
       return MEMORY_SIZE - (slot + 1) * SLOT_SIZE;
     }
 
-    forFrameOff(forIdx) {
-      return this.sysSLOTSTART - forIdx * FOR_FRAME_SIZE;
+    slotNameOff(sp) {
+      return ((this.mem[sp + 5] & 0x07) << 8) | this.mem[sp + 4];
+    }
+
+    slotNameLen(sp) {
+      return ((this.mem[sp + 5] >> 3) & 0x07) + 1;
+    }
+
+    findSlotForFrame(slot) {
+      for (let fp = this.sysFORSTART; fp < this.sysSLOTSTART; fp += FOR_FRAME_SIZE) {
+        if (this.mem[fp + 11] === slot) return fp;
+      }
+      return -1;
     }
 
     getGosubDepth() {
@@ -692,6 +706,33 @@
       return '';
     }
 
+    /**
+     * prefix に前方一致するキーワードの matchIdx 番目を返す (basic.cpp: findKeywordMatch)
+     */
+    findKeywordMatch(prefix, matchIdx = 0) {
+      if (!prefix) return null;
+      const up = prefix.toUpperCase();
+      const hits = [];
+      for (let t = FIRST_IDENT_TOKEN; t <= LAST_IDENT_TOKEN; t++) {
+        if (!this.gpioEnabled && (t === T.PIN || t === T.PINMODE || t === T.PINREAD || t === T.ANALOGRD)) {
+          continue;
+        }
+        const kw = KEYWORDS[t - FIRST_NON_ALPHA_TOKEN];
+        if (kw.startsWith(up)) {
+          const fmt = TOKEN_FORMAT[t - FIRST_NON_ALPHA_TOKEN];
+          const suffix = (fmt & TKN_ARGS_NUM_MASK) ? '(' : ((fmt & TKN_FMT_POST) ? ' ' : '');
+          hits.push(kw + suffix);
+        }
+      }
+      if (hits.length === 0) return null;
+      const idx = matchIdx % hits.length;
+      return { text: hits[idx], idx };
+    }
+
+    getKeyword(tok) {
+      return KEYWORDS[tok - FIRST_NON_ALPHA_TOKEN] || '';
+    }
+
     doProgLine(lineNum, tokenBuf, tokenStart, tokensLength) {
       this.prepareForEdit();
 
@@ -825,23 +866,24 @@
     findNumSlot(nameBuf, nameOff, len) {
       for (let i = 0; i < this.numSlots; i++) {
         const sp = this.slotOff(i);
-        if (this.mem[sp + 6] === len && this.nameEq(this.mem, this.rd16(sp + 4), nameBuf, nameOff, len)) {
+        if (this.slotNameLen(sp) === len && this.nameEq(this.mem, this.slotNameOff(sp), nameBuf, nameOff, len)) {
           return i;
         }
       }
       return -1;
     }
 
-    allocSlotForFrame(sp) {
-      let idx = this.mem[sp + 7] >> 2;
-      if (idx !== 0) return this.forFrameOff(idx);
+    allocSlotForFrame(slot) {
+      let fp = this.findSlotForFrame(slot);
+      if (fp !== -1) return fp;
       if (this.sysVARSTART - FOR_FRAME_SIZE < this.sysSTACKEND) return -1;
       this.mem.copyWithin(this.sysVARSTART - FOR_FRAME_SIZE, this.sysVARSTART, this.sysFORSTART);
       this.sysVARSTART -= FOR_FRAME_SIZE;
       this.sysFORSTART -= FOR_FRAME_SIZE;
-      idx = ++this.numForFrames;
-      this.mem[sp + 7] = (this.mem[sp + 7] & 0x03) | (idx << 2);
-      return this.forFrameOff(idx);
+      this.numForFrames++;
+      fp = this.sysFORSTART;
+      this.mem[fp + 11] = slot;
+      return fp;
     }
 
     findVariable(nameBuf, nameOff, len, mask) {
@@ -893,7 +935,7 @@
       if (s >= 0) {
         const sp = this.slotOff(s);
         this.wrf(sp, val);
-        this.mem[sp + 7] |= SLOT_INIT;
+        this.mem[sp + 5] |= SLOT_INIT;
         return true;
       }
       const p = this.findVariable(nameBuf, nameOff, len, VAR_TYPE_NUM | VAR_TYPE_FORNEXT);
@@ -920,7 +962,7 @@
       this.wrf(d + 4, step);
       this.wrf(d + 8, end);
       this.wr16(d + 12, lineOff);
-      this.wr16(d + 14, tokOff);
+      this.mem[d + 14] = tokOff & 0xFF;
       return true;
     }
 
@@ -929,8 +971,10 @@
       const dimsTop = this.sysSTACKEND;
       let numElements = 1;
       for (let i = 0; i < numDims; i++) {
-        const dim = Math.trunc(this.rdf(dimsTop - 4 * (i + 1)));
-        if (dim < 1) return ERR.BAD_PARAMETER;
+        const fd = this.rdf(dimsTop - 4 * (i + 1));
+        if (!(fd >= 1.0)) return ERR.BAD_PARAMETER;
+        if (fd > MEMORY_SIZE) return ERR.OUT_OF_MEMORY;
+        const dim = Math.trunc(fd);
         numElements *= dim;
         if (numElements > MEMORY_SIZE) return ERR.OUT_OF_MEMORY;
       }
@@ -1049,7 +1093,7 @@
       return p;
     }
 
-    linkTokensOnly() {
+    linkTokensOnly(allowAlloc = true) {
       let line = 0;
       const progEnd = this.sysPROGEND;
       while (line < progEnd) {
@@ -1064,15 +1108,14 @@
             const isStr = ((this.mem[nameOff + len - 1] & 0x7F) === 0x24); // '$'
             if (!isStr && this.mem[next] !== T.LBRACKET) {
               let s = this.findNumSlot(this.mem, nameOff, len);
-              if (s < 0 && this.numSlots < MAX_NUM_SLOTS && this.sysSLOTSTART - SLOT_SIZE >= this.sysPROGEND + 16) {
+              if (allowAlloc && s < 0 && this.numSlots < MAX_NUM_SLOTS && this.sysSLOTSTART - SLOT_SIZE >= this.sysPROGEND + 16) {
                 s = this.numSlots++;
                 this.sysSLOTSTART -= SLOT_SIZE;
                 this.sysFORSTART = this.sysVARSTART = this.sysSLOTSTART;
                 const sp = this.slotOff(s);
                 this.wrf(sp, 0.0);
-                this.wr16(sp + 4, nameOff);
-                this.mem[sp + 6] = len;
-                this.mem[sp + 7] = 0;
+                this.mem[sp + 4] = nameOff & 0xFF;
+                this.mem[sp + 5] = ((nameOff >> 8) & 0x07) | (((len - 1) & 0x07) << 3);
               }
               if (s >= 0) {
                 this.mem[p] = PCODE_VAR_BASE | s;
@@ -1101,14 +1144,14 @@
         this.sysVARSTART = this.sysFORSTART = this.sysSLOTSTART;
         this.numForFrames = 0;
         for (let i = 0; i < this.numSlots; i++) {
-          this.mem[this.slotOff(i) + 7] = 0;
+          this.mem[this.slotOff(i) + 5] &= 0x3F;
         }
         return;
       }
       this.numSlots = 0;
       this.numForFrames = 0;
       this.sysSLOTSTART = this.sysFORSTART = this.sysVARSTART = MEMORY_SIZE;
-      this.linkTokensOnly();
+      this.linkTokensOnly(true);
     }
 
     unlinkTokens() {
@@ -1151,9 +1194,9 @@
         const s = --this.numSlots;
         const sp = this.slotOff(s);
         const val = this.rdf(sp);
-        const nameOff = this.rd16(sp + 4);
-        const len = this.mem[sp + 6];
-        const flags = this.mem[sp + 7];
+        const nameOff = this.slotNameOff(sp);
+        const len = this.slotNameLen(sp);
+        const flags = this.mem[sp + 5];
         const nameBuf = this.mem.slice(nameOff, nameOff + len);
 
         this.mem.copyWithin(this.sysVARSTART + SLOT_SIZE, this.sysVARSTART, this.sysSLOTSTART);
@@ -1180,7 +1223,7 @@
     gosubStackPush(lineOff, tokOff) {
       if (this.sysSTACKEND + GOSUB_ENTRY_SIZE > this.sysVARSTART) return false;
       this.wr16(this.sysSTACKSTART, lineOff);
-      this.wr16(this.sysSTACKSTART + 2, tokOff);
+      this.mem[this.sysSTACKSTART + 2] = tokOff & 0xFF;
       this.sysSTACKSTART += GOSUB_ENTRY_SIZE;
       this.sysSTACKEND = this.sysSTACKSTART;
       return true;
@@ -1192,7 +1235,7 @@
       this.sysSTACKEND = this.sysSTACKSTART;
       return {
         lineOff: this.rd16(this.sysSTACKSTART),
-        tokOff: this.rd16(this.sysSTACKSTART + 2)
+        tokOff: this.mem[this.sysSTACKSTART + 2]
       };
     }
 
@@ -1222,9 +1265,11 @@
           return { err: ERR.NONE, bytesUsed: outPos - outputStart };
         }
 
-        // 数値定数 [0-9.]+
+        // 数値定数 [0-9.]+([eE][+-]?[0-9]+)?
         if (isAsciiDigit(c) || c === 0x2E) {
           let gotDecimal = false;
+          let gotDigit = false;
+          let gotExp = false;
           let numStr = '';
           let numLen = 0;
           let iv = 0;
@@ -1235,15 +1280,31 @@
               if (gotDecimal) return { err: ERR.LEXER_BAD_NUM, bytesUsed: 0 };
               gotDecimal = true;
             } else {
+              gotDigit = true;
               iv = iv * 10 + (ch - 0x30);
             }
             numStr += String.fromCharCode(ch);
             numLen++;
             inPos++;
           } while (inPos < inputBytes.length && (isAsciiDigit(inputBytes[inPos]) || inputBytes[inPos] === 0x2E));
+          if (!gotDigit) return { err: ERR.LEXER_BAD_NUM, bytesUsed: 0 };
+
+          if (inPos < inputBytes.length && (inputBytes[inPos] === 0x65 || inputBytes[inPos] === 0x45)) {
+            let p = inPos + 1;
+            if (p < inputBytes.length && (inputBytes[p] === 0x2B || inputBytes[p] === 0x2D)) p++;
+            if (p < inputBytes.length && isAsciiDigit(inputBytes[p])) {
+              gotExp = true;
+              while (p < inputBytes.length && isAsciiDigit(inputBytes[p])) p++;
+              while (inPos < p) {
+                if (numLen === MAX_NUMBER_LEN) return { err: ERR.LEXER_BAD_NUM, bytesUsed: 0 };
+                numStr += String.fromCharCode(inputBytes[inPos++]);
+                numLen++;
+              }
+            }
+          }
 
           let emitted;
-          if (!gotDecimal && numLen <= 9) {
+          if (!gotDecimal && !gotExp && numLen <= 9) {
             const isJumpNum = (lastEmittedToken === T.GOTO || lastEmittedToken === T.GOSUB || lastEmittedToken === T.THEN);
             if (iv < 256 && !isJumpNum) {
               if (!reserve(2)) return { err: ERR.LEXER_TOO_LONG, bytesUsed: 0 };
@@ -1371,6 +1432,7 @@
           case 0x3A: t = T.CMD_SEP; break;   // :
           case 0x3B: t = T.SEMICOLON; break; // ;
           case 0x2C: t = T.COMMA; break;     // ,
+          case 0x3F: t = T.PRINT; break;     // ? (PRINT 短縮形)
           case 0x3E:                         // > or >=
             if (nextC === 0x3D) { t = T.GT_EQ; inPos++; }
             else t = T.GT;
@@ -1518,6 +1580,7 @@
             this.nextTok();
             const vBox = { v: 0 };
             const vRet = this.parseExpression(vBox);
+            const trailing = (this.curToken !== T.EOL);
             this.curToken = savedTok;
             this.tokenPos = savedPos;
             this.activeBuf = savedBuf;
@@ -1526,6 +1589,7 @@
               return ((vRet & ERROR_MASK) === ERR.OUT_OF_MEMORY) ? vRet : ERR.IN_VAL_INPUT;
             }
             if (!isTypeNum(vRet)) return ERR.EXPR_EXPECTED_NUM;
+            if (trailing) return ERR.IN_VAL_INPUT;
             this.stackPopStrBytes();
             outBox.v = vBox.v;
             break;
@@ -1558,6 +1622,16 @@
           case T.EXP:  outBox.v = f32(Math.exp(argNums[0])); break;
           case T.SQRT: outBox.v = f32(Math.sqrt(argNums[0])); break;
           case T.LOG:  outBox.v = f32(Math.log(argNums[0])); break;
+          case T.ASC: {
+            const sb = this.stackPopStrBytes();
+            outBox.v = f32(sb.length > 0 ? (sb[0] & 0xFF) : 0);
+            break;
+          }
+          case T.CHR: {
+            if (!(argNums[0] >= 0.0 && argNums[0] <= 255.0)) return ERR.BAD_PARAMETER;
+            if (!this.stackPushStrBytes(new Uint8Array([Math.trunc(argNums[0]) & 0xFF]))) return ERR.OUT_OF_MEMORY;
+            break;
+          }
           default:
             return ERR.UNEXPECTED_TOKEN;
         }
@@ -1593,7 +1667,7 @@
           const s = this.findNumSlot(id.buf, id.off, id.len);
           if (s >= 0) {
             const sp = this.slotOff(s);
-            if (!(this.mem[sp + 7] & SLOT_INIT)) return ERR.VARIABLE_NOT_FOUND;
+            if (!(this.mem[sp + 5] & SLOT_INIT)) return ERR.VARIABLE_NOT_FOUND;
             outBox.v = this.rdf(sp);
           } else {
             const p = this.findVariable(id.buf, id.off, id.len, VAR_TYPE_NUM | VAR_TYPE_FORNEXT);
@@ -1639,10 +1713,10 @@
     parsePrimary(outBox) {
       if (isPcodeVar(this.curToken)) {
         const sp = this.slotOff(this.curToken & PCODE_VAR_MASK);
-        this.tokenPos += this.mem[sp + 6];
+        this.tokenPos += this.slotNameLen(sp);
         this.nextTok();
         if (this.executeMode) {
-          if (!(this.mem[sp + 7] & SLOT_INIT)) return ERR.VARIABLE_NOT_FOUND;
+          if (!(this.mem[sp + 5] & SLOT_INIT)) return ERR.VARIABLE_NOT_FOUND;
           outBox.v = this.rdf(sp);
         }
         return TYPE_NUMBER;
@@ -1664,7 +1738,7 @@
           this.nextTok();
           if (this.executeMode) {
             const k = this.host ? this.host.getKey() : 0;
-            const bytes = k ? new Uint8Array([k & 0x7F]) : new Uint8Array(0);
+            const bytes = k ? new Uint8Array([k & 0xFF]) : new Uint8Array(0);
             if (!this.stackPushStrBytes(bytes)) return ERR.OUT_OF_MEMORY;
           }
           return TYPE_STRING;
@@ -1682,7 +1756,9 @@
         case T.TAN:
         case T.EXP:
         case T.SQRT:
-        case T.LOG:      return this.parseFnCallExpr(outBox);
+        case T.LOG:
+        case T.ASC:
+        case T.CHR:      return this.parseFnCallExpr(outBox);
         case T.PINREAD:
         case T.ANALOGRD:
           if (!this.gpioEnabled) return ERR.UNEXPECTED_TOKEN;
@@ -1811,7 +1887,11 @@
       const fBox = { v: 0 };
       const err = this.expectNumber(fBox);
       if (err) return err;
-      if (this.executeMode) outBox.v = (Math.trunc(fBox.v) & 0xFFFF);
+      if (this.executeMode) {
+        if (!(fBox.v >= 0.0)) return ERR.BAD_LINE_NUM;
+        if (fBox.v > 65535.0) return ERR.LINE_NUM_TOO_BIG;
+        outBox.v = Math.trunc(fBox.v);
+      }
       return 0;
     }
 
@@ -1835,25 +1915,25 @@
       if (this.curLineOff === DIRECT_LINE_OFF) {
         return {
           lineOff: DIRECT_LINE_OFF,
-          tokOff: (this.curToken === T.CMD_SEP) ? this.tokenPos : (this.tokenPos - 1)
+          tokOff: ((this.curToken === T.CMD_SEP) ? this.tokenPos : (this.tokenPos - 1)) & 0xFF
         };
       }
       if (this.curToken === T.CMD_SEP) {
         return {
           lineOff: this.curLineOff,
-          tokOff: this.tokenPos
+          tokOff: (this.tokenPos - this.curLineOff) & 0xFF
         };
       }
       const nextLine = this.curLineOff + this.mem[this.curLineOff];
       if (nextLine < this.sysPROGEND) {
         return {
           lineOff: nextLine,
-          tokOff: nextLine + 3
+          tokOff: 3
         };
       }
       return {
         lineOff: this.curLineOff,
-        tokOff: this.tokenPos - 1
+        tokOff: ((this.tokenPos - 1) - this.curLineOff) & 0xFF
       };
     }
 
@@ -1868,7 +1948,7 @@
         this.curLineOff = lineOff;
         this.lineNumber = this.rd16(lineOff + 1);
         this.activeBuf = this.mem;
-        this.tokenPos = tokOff;
+        this.tokenPos = lineOff + tokOff;
       }
       this.nextTok();
     }
@@ -1884,7 +1964,7 @@
     checkStatementSyntax() {
       if (isPcodeVar(this.curToken)) {
         const sp = this.slotOff(this.curToken & PCODE_VAR_MASK);
-        this.tokenPos += this.mem[sp + 6];
+        this.tokenPos += this.slotNameLen(sp);
         this.nextTok();
         if (this.curToken !== T.EQUALS) return ERR.UNEXPECTED_TOKEN;
         this.nextTok();
@@ -1924,7 +2004,7 @@
         case T.FOR: {
           this.nextTok();
           if (isPcodeVar(this.curToken)) {
-            this.tokenPos += this.mem[this.slotOff(this.curToken & PCODE_VAR_MASK) + 6];
+            this.tokenPos += this.slotNameLen(this.slotOff(this.curToken & PCODE_VAR_MASK));
             this.nextTok();
           } else if (this.curToken === T.IDENT) {
             const id = this.readIdent();
@@ -1950,7 +2030,7 @@
         case T.NEXT: {
           this.nextTok();
           if (isPcodeVar(this.curToken)) {
-            this.tokenPos += this.mem[this.slotOff(this.curToken & PCODE_VAR_MASK) + 6];
+            this.tokenPos += this.slotNameLen(this.slotOff(this.curToken & PCODE_VAR_MASK));
             this.nextTok();
             return 0;
           }
@@ -2151,11 +2231,13 @@
         case T.FOR: {
           const startBox = { v: 0 }, endBox = { v: 0 }, stepBox = { v: 1.0 };
           this.nextTok();
+          let slot = -1;
           let sp = -1;
           let id = null;
           if (isPcodeVar(this.curToken)) {
-            sp = this.slotOff(this.curToken & PCODE_VAR_MASK);
-            this.tokenPos += this.mem[sp + 6];
+            slot = this.curToken & PCODE_VAR_MASK;
+            sp = this.slotOff(slot);
+            this.tokenPos += this.slotNameLen(sp);
             this.nextTok();
           } else if (this.curToken === T.IDENT) {
             id = this.readIdent();
@@ -2178,19 +2260,19 @@
           }
 
           const nextPos = this.getNextStmtPos();
-          if (sp === -1 && this.numSlots > 0 && id) {
-            const s = this.findNumSlot(id.buf, id.off, id.len);
-            if (s >= 0) sp = this.slotOff(s);
+          if (slot < 0 && this.numSlots > 0 && id) {
+            slot = this.findNumSlot(id.buf, id.off, id.len);
+            if (slot >= 0) sp = this.slotOff(slot);
           }
           if (sp !== -1) {
-            const fp = this.allocSlotForFrame(sp);
+            const fp = this.allocSlotForFrame(slot);
             if (fp === -1) return ERR.OUT_OF_MEMORY;
             this.wrf(sp, startBox.v);
-            this.mem[sp + 7] |= (SLOT_INIT | SLOT_FOR_ACTIVE);
+            this.mem[sp + 5] |= (SLOT_INIT | SLOT_FOR_ACTIVE);
             this.wrf(fp, stepBox.v);
             this.wrf(fp + 4, endBox.v);
             this.wr16(fp + 8, nextPos.lineOff);
-            this.wr16(fp + 10, nextPos.tokOff);
+            this.mem[fp + 10] = nextPos.tokOff & 0xFF;
           } else if (!this.storeDynForVariable(id.buf, id.off, id.len, startBox.v, stepBox.v, endBox.v, nextPos.lineOff, nextPos.tokOff)) {
             return ERR.OUT_OF_MEMORY;
           }
@@ -2200,16 +2282,17 @@
         case T.NEXT: {
           this.nextTok();
           if (isPcodeVar(this.curToken)) {
-            const sp = this.slotOff(this.curToken & PCODE_VAR_MASK);
-            this.tokenPos += this.mem[sp + 6];
+            const slot = this.curToken & PCODE_VAR_MASK;
+            const sp = this.slotOff(slot);
+            this.tokenPos += this.slotNameLen(sp);
             this.nextTok();
-            return this._stepSlotFor(sp);
+            return this._stepSlotFor(slot);
           }
           if (this.curToken !== T.IDENT) return ERR.UNEXPECTED_TOKEN;
           const id = this.readIdent();
           if (id.isStr) return ERR.UNEXPECTED_TOKEN;
           const s = this.findNumSlot(id.buf, id.off, id.len);
-          if (s >= 0) return this._stepSlotFor(this.slotOff(s));
+          if (s >= 0) return this._stepSlotFor(s);
 
           const p = this.findVariable(id.buf, id.off, id.len, VAR_TYPE_NUM | VAR_TYPE_FORNEXT);
           if (p === -1) return ERR.VARIABLE_NOT_FOUND;
@@ -2220,7 +2303,9 @@
           const v = f32(this.rdf(d) + step);
           this.wrf(d, v);
           if ((step >= 0.0 && v <= end) || (step < 0.0 && v >= end)) {
-            this.resumeAt(this.rd16(d + 12), this.rd16(d + 14));
+            this.resumeAt(this.rd16(d + 12), this.mem[d + 14]);
+          } else {
+            this.mem[p + 2] = VAR_TYPE_NUM;
           }
           return 0;
         }
@@ -2394,8 +2479,11 @@
           this.nextTok();
           err = this.expectNumber(f2);
           if (err) return err;
-          const a = Math.trunc(f1.v) & 0xFF;
-          const b = Math.trunc(f2.v) & 0xFF;
+          if (!(f1.v >= 0.0 && f1.v <= 255.0) || !(f2.v >= 0.0 && f2.v <= 255.0)) {
+            return ERR.BAD_PARAMETER;
+          }
+          const a = Math.trunc(f1.v);
+          const b = Math.trunc(f2.v);
           if (op === T.POSITION) this.host.moveCursor(a, b);
           else if (op === T.PIN) this.host.digitalWrite(a, b);
           else if (op === T.PINMODE) this.host.pinMode(a, b);
@@ -2458,7 +2546,7 @@
 
     async _execFastSlotAssign(inputStmt) {
       const sp = this.slotOff(this.curToken & PCODE_VAR_MASK);
-      this.tokenPos += this.mem[sp + 6];
+      this.tokenPos += this.slotNameLen(sp);
       this.nextTok();
       let num = 0;
       if (inputStmt) {
@@ -2477,7 +2565,7 @@
         num = box.v;
       }
       this.wrf(sp, num);
-      this.mem[sp + 7] |= SLOT_INIT;
+      this.mem[sp + 5] |= SLOT_INIT;
       return 0;
     }
 
@@ -2540,17 +2628,21 @@
       return 0;
     }
 
-    _stepSlotFor(sp) {
-      const flags = this.mem[sp + 7];
+    _stepSlotFor(slot) {
+      const sp = this.slotOff(slot);
+      const flags = this.mem[sp + 5];
       if (!(flags & SLOT_INIT)) return ERR.VARIABLE_NOT_FOUND;
       if (!(flags & SLOT_FOR_ACTIVE)) return ERR.NEXT_WITHOUT_FOR;
-      const fp = this.forFrameOff(flags >> 2);
+      const fp = this.findSlotForFrame(slot);
+      if (fp === -1) return ERR.NEXT_WITHOUT_FOR;
       const step = this.rdf(fp);
       const end = this.rdf(fp + 4);
       const v = f32(this.rdf(sp) + step);
       this.wrf(sp, v);
       if ((step >= 0.0 && v <= end) || (step < 0.0 && v >= end)) {
-        this.resumeAt(this.rd16(fp + 8), this.rd16(fp + 10));
+        this.resumeAt(this.rd16(fp + 8), this.mem[fp + 10]);
+      } else {
+        this.mem[sp + 5] &= ~SLOT_FOR_ACTIVE;
       }
       return 0;
     }
@@ -2580,7 +2672,7 @@
           const wasLinked = this.tokensLinked;
           this.unlinkTokens();
           const ok = this.eeprom.saveExtEEPROM(nameStr, this.mem, this.sysPROGEND);
-          if (wasLinked && this.curLineOff !== DIRECT_LINE_OFF) this.linkTokensOnly();
+          if (wasLinked && this.curLineOff !== DIRECT_LINE_OFF) this.linkTokensOnly(false);
           return ok ? 0 : ERR.OUT_OF_MEMORY;
         }
         if (op === T.DELETE) {
@@ -2593,7 +2685,7 @@
           const wasLinked = this.tokensLinked;
           this.unlinkTokens();
           const ok = this.eeprom.saveInternalProgram(this.mem, this.sysPROGEND, autoexec);
-          if (wasLinked && this.curLineOff !== DIRECT_LINE_OFF) this.linkTokensOnly();
+          if (wasLinked && this.curLineOff !== DIRECT_LINE_OFF) this.linkTokensOnly(false);
           return ok ? 0 : ERR.OUT_OF_MEMORY;
         }
         if (op !== T.LOAD) return ERR.UNEXPECTED_CMD;
@@ -2804,11 +2896,9 @@
     // メイン非同期実行ループ & ステップデバッガ制御
     // =========================================================================
     invalidateBufferPointers() {
-      for (let i = 0; i < this.numSlots; i++) {
-        const sp = this.slotOff(i);
-        const flags = this.mem[sp + 7];
-        if ((flags & SLOT_FOR_ACTIVE) && this.rd16(this.forFrameOff(flags >> 2) + 8) === DIRECT_LINE_OFF) {
-          this.mem[sp + 7] &= ~SLOT_FOR_ACTIVE;
+      for (let fp = this.sysFORSTART; fp < this.sysSLOTSTART; fp += FOR_FRAME_SIZE) {
+        if (this.rd16(fp + 8) === DIRECT_LINE_OFF) {
+          this.mem[this.slotOff(this.mem[fp + 11]) + 5] &= ~SLOT_FOR_ACTIVE;
         }
       }
       for (let p = this.sysVARSTART; p < this.sysFORSTART; p += this.rd16(p)) {
@@ -3267,9 +3357,10 @@
       for (let i = 0; i < this.numSlots; i++) {
         const sp = this.slotOff(i);
         const val = this.rdf(sp);
-        const nameOff = this.rd16(sp + 4);
-        const len = this.mem[sp + 6];
-        const flags = this.mem[sp + 7];
+        const nameOff = this.slotNameOff(sp);
+        const len = this.slotNameLen(sp);
+        const flags = this.mem[sp + 5];
+        const fp = this.findSlotForFrame(i);
         slots.push({
           slot: i,
           addr: sp,
@@ -3280,7 +3371,7 @@
             : (global.ArduinoBasicSim && global.ArduinoBasicSim.I18N ? global.ArduinoBasicSim.I18N.t('uninitializedVal') : '(未初期化)'),
           initialized: !!(flags & SLOT_INIT),
           forActive: !!(flags & SLOT_FOR_ACTIVE),
-          forFrameIdx: flags >> 2
+          forFrameIdx: fp >= 0 ? Math.floor((this.sysSLOTSTART - fp) / FOR_FRAME_SIZE) : 0
         });
       }
 
@@ -3373,7 +3464,7 @@
         if (Number.isNaN(num)) return false;
         const sp = this.slotOff(desc.slot);
         this.wrf(sp, num);
-        this.mem[sp + 7] |= SLOT_INIT;
+        this.mem[sp + 5] |= SLOT_INIT;
         this._emitStateChange();
         return true;
       }
@@ -3411,7 +3502,7 @@
       let depth = 0;
       for (let q = this.sysPROGEND; q < this.sysSTACKSTART; q += GOSUB_ENTRY_SIZE) {
         const lineOff = this.rd16(q);
-        const tokOff = this.rd16(q + 2);
+        const tokOff = this.mem[q + 2];
         const lineNum = (lineOff === DIRECT_LINE_OFF || lineOff >= this.sysPROGEND) ? 0 : this.rd16(lineOff + 1);
         gosubStack.push({ depth: ++depth, lineOff, lineNum, tokOff });
       }
@@ -3419,19 +3510,20 @@
       const forStack = [];
       for (let i = 0; i < this.numSlots; i++) {
         const sp = this.slotOff(i);
-        const flags = this.mem[sp + 7];
+        const flags = this.mem[sp + 5];
         if (flags & SLOT_FOR_ACTIVE) {
-          const fp = this.forFrameOff(flags >> 2);
+          const fp = this.findSlotForFrame(i);
+          if (fp === -1) continue;
           const lineOff = this.rd16(fp + 8);
           const lineNum = (lineOff === DIRECT_LINE_OFF || lineOff >= this.sysPROGEND) ? 0 : this.rd16(lineOff + 1);
           forStack.push({
             source: `Slot #${i}`,
-            name: this.readIdentStringFromMem(this.rd16(sp + 4), this.mem[sp + 6]),
+            name: this.readIdentStringFromMem(this.slotNameOff(sp), this.slotNameLen(sp)),
             value: formatBasicFloat(this.rdf(sp)),
             step: formatBasicFloat(this.rdf(fp)),
             end: formatBasicFloat(this.rdf(fp + 4)),
             targetLineNum: lineNum,
-            targetTokOff: this.rd16(fp + 10)
+            targetTokOff: this.mem[fp + 10]
           });
         }
       }
@@ -3448,7 +3540,7 @@
             step: formatBasicFloat(this.rdf(d + 4)),
             end: formatBasicFloat(this.rdf(d + 8)),
             targetLineNum: lineNum,
-            targetTokOff: this.rd16(d + 14)
+            targetTokOff: this.mem[d + 14]
           });
         }
       }

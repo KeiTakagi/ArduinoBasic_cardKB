@@ -770,10 +770,10 @@
         return;
       }
 
-      // プログラム実行中のキー入力
+      // プログラム実行中のキー入力（ASCII・ENTER・矢印 180..183 を INKEY$ へ通す）
       if (code === 0x1B) {
         this.escPending = true;
-      } else if (code >= 0x20 && code < 0x7F) {
+      } else if ((code >= 0x20 && code < 0x7F) || code === 0x0D || (code >= 180 && code <= 183)) {
         this.inkeyChar = code;
       }
     }
@@ -816,7 +816,8 @@
     getKey() {
       const c = this.inkeyChar;
       this.inkeyChar = 0;
-      return (c >= 0x20 && c < 0x7F) ? c : 0;
+      if ((c >= 0x20 && c < 0x7F) || c === 0x0D || (c >= 180 && c <= 183)) return c;
+      return 0;
     }
 
     clearKeys() {
@@ -884,6 +885,10 @@
           startPos,
           pos: startPos,
           endPos: startPos,
+          tabStart: 0,
+          tabPrefixLen: 0,
+          tabInsertedLen: 0,
+          tabIdx: 0,
           allowBreak,
           resolve
         };
@@ -919,28 +924,89 @@
       if (!sess) return;
       const screenSize = this.colMax * this.rowMax;
 
-      const KEY_BS    = 0x08;
-      const KEY_DEL   = 0x7F;
-      const KEY_ESC   = 0x1B;
-      const KEY_ENTER = 0x0D;
-      const KEY_LEFT  = 180;
-      const KEY_UP    = 181;
-      const KEY_DOWN  = 182;
-      const KEY_RIGHT = 183;
-      const KEY_HOME  = 128 + 24;
-      const KEY_END   = 128 + 37;
+      const KEY_BS      = 0x08;
+      const KEY_TAB     = 0x09;
+      const KEY_DEL     = 0x7F;
+      const KEY_ESC     = 0x1B;
+      const KEY_ENTER   = 0x0D;
+      const KEY_LEFT    = 180;
+      const KEY_UP      = 181;
+      const KEY_DOWN    = 182;
+      const KEY_RIGHT   = 183;
+      const KEY_FN_DEL  = 128 + 11;
+      const KEY_FN_R    = 128 + 16;
+      const KEY_HOME    = 128 + 24;
+      const KEY_FN_UP   = 128 + 25;
+      const KEY_FN_D    = 128 + 28;
+      const KEY_FN_L    = 128 + 34;
+      const KEY_FN_DOWN = 128 + 36;
+      const KEY_END     = 128 + 37;
+      const KEY_FN_C    = 128 + 40;
 
-      if (c === KEY_ESC && sess.allowBreak) {
-        this._lineInputSession = null;
-        this.inputMode = false;
-        this._markRows(sess.startPos, sess.endPos);
-        this.showBuffer();
-        sess.resolve(null);
-        return;
-      }
+      if (c !== KEY_TAB) sess.tabPrefixLen = 0;
 
+      const replaceText = (repStart, oldLen, text) => {
+        const newLen = text.length;
+        const delta = newLen - oldLen;
+        while (delta > 0 && sess.endPos + delta > screenSize - 1 && sess.startPos >= this.colMax) {
+          this.scrollBuffer();
+          sess.startPos -= this.colMax;
+          sess.pos -= this.colMax;
+          sess.endPos -= this.colMax;
+          repStart -= this.colMax;
+        }
+        if (sess.endPos + delta > screenSize - 1) return -1;
+        this.screenBuffer.copyWithin(repStart + newLen, repStart + oldLen, sess.endPos);
+        if (delta < 0) {
+          this.screenBuffer.fill(0x20, sess.endPos + delta, sess.endPos);
+          this._markRows(repStart, sess.endPos);
+        }
+        for (let k = 0; k < newLen; k++) this.screenBuffer[repStart + k] = text.charCodeAt(k) & 0x7F;
+        sess.endPos += delta;
+        sess.pos = repStart + newLen;
+        return repStart;
+      };
+
+      const fnWords = { [KEY_FN_R]: 'RUN', [KEY_FN_L]: 'LIST', [KEY_FN_D]: 'DIR', [KEY_FN_C]: 'CLS' };
       let from = sess.pos;
-      if (c >= 0x20 && c < 0x7F) {
+
+      if (fnWords[c]) {
+        const rs = replaceText(sess.pos, 0, fnWords[c]);
+        if (rs >= 0) from = rs;
+      } else if (c === KEY_TAB && this.lineEditProvider && this.lineEditProvider.findKeywordMatch) {
+        if (sess.tabPrefixLen === 0) {
+          let ws = sess.pos;
+          while (ws > sess.startPos) {
+            const ch = this.screenBuffer[ws - 1];
+            if ((ch >= 0x41 && ch <= 0x5A) || (ch >= 0x61 && ch <= 0x7A) || ch === 0x24) ws--;
+            else break;
+          }
+          const plen = sess.pos - ws;
+          if (plen > 0 && plen <= 8) {
+            sess.tabStart = ws;
+            sess.tabPrefixLen = sess.tabInsertedLen = plen;
+            sess.tabIdx = 0;
+          }
+        } else {
+          sess.tabIdx++;
+        }
+        if (sess.tabPrefixLen > 0) {
+          let prefix = '';
+          for (let k = 0; k < sess.tabPrefixLen; k++) prefix += String.fromCharCode(this.screenBuffer[sess.tabStart + k]);
+          const hit = this.lineEditProvider.findKeywordMatch(prefix, sess.tabIdx);
+          if (hit) {
+            sess.tabIdx = hit.idx;
+            const rs = replaceText(sess.tabStart, sess.tabInsertedLen, hit.text);
+            if (rs >= 0) {
+              sess.tabStart = rs;
+              sess.tabInsertedLen = hit.text.length;
+              from = rs;
+            }
+          } else {
+            sess.tabPrefixLen = 0;
+          }
+        }
+      } else if (c >= 0x20 && c < 0x7F) {
         if (sess.endPos >= screenSize - 1 && sess.startPos >= this.colMax) {
           this.scrollBuffer();
           sess.startPos -= this.colMax;
@@ -957,6 +1023,10 @@
         if (c === KEY_BS) from = --sess.pos;
         this.screenBuffer.copyWithin(sess.pos, sess.pos + 1, sess.endPos);
         this.screenBuffer[--sess.endPos] = 0x20;
+      } else if (c === KEY_FN_DEL) {
+        this.screenBuffer.fill(0x20, sess.pos, sess.endPos);
+        this._markRows(sess.pos, sess.endPos);
+        sess.endPos = sess.pos;
       } else if (c === KEY_LEFT) {
         if (sess.pos > sess.startPos) sess.pos--;
       } else if (c === KEY_RIGHT) {
@@ -966,21 +1036,34 @@
       } else if (c === KEY_END) {
         sess.pos = sess.endPos;
       } else if (c === KEY_ESC) {
+        if (sess.allowBreak && sess.endPos === sess.startPos) {
+          this._lineInputSession = null;
+          this.inputMode = false;
+          this._markRows(sess.startPos, sess.endPos);
+          this.showBuffer();
+          sess.resolve(null);
+          return;
+        }
         this.screenBuffer.fill(0x20, sess.startPos, sess.endPos);
         from = sess.startPos;
         sess.pos = sess.startPos;
         this._markRows(sess.startPos, sess.endPos);
         sess.endPos = sess.startPos;
-      } else if ((c === KEY_UP || c === KEY_DOWN) && this.lineEditProvider) {
-        let i = sess.startPos;
-        let n = 0;
-        while (i < sess.endPos && this.screenBuffer[i] === 0x20) i++;
-        while (i < sess.endPos && this.screenBuffer[i] >= 0x30 && this.screenBuffer[i] <= 0x39) {
-          const d = this.screenBuffer[i++] - 0x30;
-          n = (n > 6553 || (n === 6553 && d > 5)) ? 65535 : (n * 10 + d);
+      } else if ((c === KEY_UP || c === KEY_DOWN || c === KEY_FN_UP || c === KEY_FN_DOWN) && this.lineEditProvider) {
+        let target;
+        if (c === KEY_FN_UP || c === KEY_FN_DOWN) {
+          target = this.lineEditProvider.findEditLine(0, (c === KEY_FN_UP) ? 1 : -1, false);
+        } else {
+          let i = sess.startPos;
+          let n = 0;
+          while (i < sess.endPos && this.screenBuffer[i] === 0x20) i++;
+          while (i < sess.endPos && this.screenBuffer[i] >= 0x30 && this.screenBuffer[i] <= 0x39) {
+            const d = this.screenBuffer[i++] - 0x30;
+            n = (n > 6553 || (n === 6553 && d > 5)) ? 65535 : (n * 10 + d);
+          }
+          while (i < sess.endPos && this.screenBuffer[i] === 0x20) i++;
+          target = this.lineEditProvider.findEditLine(n, (c === KEY_DOWN) ? 1 : -1, i === sess.endPos);
         }
-        while (i < sess.endPos && this.screenBuffer[i] === 0x20) i++;
-        const target = this.lineEditProvider.findEditLine(n, (c === KEY_DOWN) ? 1 : -1, i === sess.endPos);
         if (target) {
           const lineStr = this.lineEditProvider.formatProgLine(target);
           const len = lineStr.length;

@@ -49,10 +49,14 @@ void oled_init(void);
 void oled_clear(void);
 // 1 文字（6 ドット）のみを書き換える（カーソル点滅・移動の高速化用）
 void oled_drawChar(uint8_t col, uint8_t row, char c, bool invert);
-// 1 行（OLED_COLMAX 文字）を 1 回の I2C 転送で描画する。
-// cursorCol に桁位置を渡すとその桁をカーソル（塗りつぶし）で描く。0xFF でカーソルなし。
+// 1 行のうち指定した桁範囲（fromCol〜toCol）を 1 回の I2C 転送で描画する。
+// cursorCol に桁位置を渡すとその桁をカーソル（白黒反転）で描く。0xFF でカーソルなし。
+void oled_drawSpan(uint8_t row, const char *text, uint8_t fromCol, uint8_t toCol, uint8_t cursorCol);
+// 1 行全体（OLED_COLMAX 文字）を 1 回の I2C 転送で描画する。
 void oled_drawLine(uint8_t row, const char *text, uint8_t cursorCol);
 // 6x8 ドットのイメージ（6 バイト、各バイトが 1 列・bit0 が上）を描画する
 void oled_drawImg(uint8_t col, uint8_t row, const uint8_t *img);
+// コントラスト（輝度 0x00〜0xFF）を変更する（無操作時の自動ディミング省電力用）
+void oled_setContrast(uint8_t contrast);
 
 #endif

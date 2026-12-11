@@ -24,14 +24,16 @@
 
   const oledCanvas = el('oledCanvas');
   const eeprom = new EepromManager();
-  const oled = new OledDisplay(oledCanvas, 32);
+  const oled = new OledDisplay(oledCanvas, 64);
   const host = new HostHardware(oled);
   const engine = new BasicEngine(host, eeprom);
 
-  // host.cpp の行エディタ（↑↓行呼び出し）と BASIC エンジンを接続
+  // host.cpp の行エディタ（↑↓行呼び出し・TAB補完・Fnショートカット）と BASIC エンジンを接続
   host.lineEditProvider = {
     findEditLine: (n, dir, inclusive) => engine.findEditLine(n, dir, inclusive),
-    formatProgLine: (lineNum) => engine.formatProgLine(lineNum)
+    formatProgLine: (lineNum) => engine.formatProgLine(lineNum),
+    findKeywordMatch: (prefix, matchIdx) => engine.findKeywordMatch(prefix, matchIdx),
+    getKeyword: (tok) => engine.getKeyword(tok)
   };
 
   // アプリ状態

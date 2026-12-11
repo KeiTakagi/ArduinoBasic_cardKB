@@ -33,7 +33,7 @@
 #define REFRESH_MS              40
 
 void host_init(void);
-void host_sleep(long ms);
+bool host_sleep(long ms);                   // ESC で中断されたら true を返す
 void host_click(void);
 void host_startupTone(void);
 
@@ -52,12 +52,14 @@ void host_outputInt(uint16_t val);
 void host_newLine(void);
 void host_outputFreeMem(uint16_t val);
 void host_Img(const char *hex);
+void host_resetPageLines(void);             // LIST ページ送りカウンタ初期化
+bool host_checkPageBreak(void);             // 1 画面分出力済みなら --MORE-- 待機（ESC で true）
 
 // ---- キーボード ----
-char *host_readLine(void);
-char host_getKey(void);
-bool host_breakCheck(void);                 // 実行中に毎行呼ぶ。ESC が押されたら true
-void host_clearKeys(void);
+char   *host_readLine(bool allowBreak = false);
+uint8_t host_getKey(void);
+bool    host_breakCheck(void);              // 実行中に毎行呼ぶ。ESC が押されたら true
+void    host_clearKeys(void);
 
 // ---- 内蔵 EEPROM ----
 bool host_saveProgram(bool autoexec);

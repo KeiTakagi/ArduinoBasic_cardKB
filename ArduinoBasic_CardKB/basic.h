@@ -23,7 +23,7 @@
 
 // ---------------------------------------------------------------------------
 // 中間コード（トークン）および P-CODE 命令番号
-//   プログラムは標準トークン（0〜72）の列として mem[] / EEPROM に保存される。
+//   プログラムは標準トークン（0〜74）の列として mem[] / EEPROM に保存される。
 //   既存の保存プログラムとの互換性を保つため、既存番号（0〜4, 8〜72）は変更しない。
 //
 //   RUN 実行時には P-CODE リンカ（compilePCode）がプログラム領域を走査し、
@@ -109,10 +109,12 @@
 #define TOKEN_EXP               69
 #define TOKEN_SQRT              70
 #define TOKEN_LOG               71
-#define TOKEN_IMG               72  // 英字キーワードの最後（LAST_IDENT_TOKEN）
+#define TOKEN_IMG               72
+#define TOKEN_ASC               73
+#define TOKEN_CHR               74  // 英字キーワードの最後（LAST_IDENT_TOKEN）
 
 #define FIRST_IDENT_TOKEN       23
-#define LAST_IDENT_TOKEN        72
+#define LAST_IDENT_TOKEN        74
 #define FIRST_NON_ALPHA_TOKEN   8
 #define LAST_NON_ALPHA_TOKEN    22
 
@@ -148,7 +150,7 @@
 #define ERROR_BAD_PARAMETER             24
 
 #define MAX_IDENT_LEN           8   // 識別子・ファイル名の最大文字数
-#define MAX_NUMBER_LEN          10  // 数値定数の最大文字数
+#define MAX_NUMBER_LEN          14  // 数値定数の最大文字数（指数表記 1.234567e+38 等に対応）
 
 // ---------------------------------------------------------------------------
 // BASIC 用メモリ（1280 バイト）の配置
@@ -168,15 +170,19 @@ extern int sysVARSTART;
 
 extern uint16_t lineNumber;     // 実行中の行番号（0 = ダイレクトモード）
 
-extern const char* const errorTable[];
+const char *getErrorMsg(uint8_t err);   // PROGMEM 上のエラーメッセージ文字列を返す
 
 void reset();
 int  tokenize(uint8_t *input, uint8_t *output, int outputSize);
 int  processInput(uint8_t *tokenBuf);
 uint8_t *getInputTokenBuf(int *availSize);
+void basic_seedRnd(uint16_t entropy);   // 乱数シードへエントロピーを混合
+bool validateProgram(uint16_t len);     // ロード済みプログラム領域の構造整合性を検証
 
-// 行編集（host_readLine の ↑↓ キー）用
-uint16_t findEditLine(uint16_t n, int8_t dir, bool inclusive);
-void     printProgLine(uint16_t lineNum);
+// 行編集（host_readLine の ↑↓ キー・TAB 補完・Fn ショートカット）用
+uint16_t    findEditLine(uint16_t n, int8_t dir, bool inclusive);
+void        printProgLine(uint16_t lineNum);
+const char *findKeywordMatch(const char *prefix, uint8_t len, uint8_t *matchIdx, char *suffixChar);
+const char *getKeywordPgm(uint8_t tok);
 
 #endif

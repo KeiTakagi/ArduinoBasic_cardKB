@@ -234,10 +234,9 @@
 
     saveExtEEPROM(fileName, mem, sysPROGEND) {
       if (!this.externalEnabled) return false;
-      if (this.getExtEEPROMAddr(fileName) !== EXTERNAL_EEPROM_SIZE) {
-        this.removeExtEEPROM(fileName);
-      }
-      let addr = this.getExtEEPROMAddr(null);
+      const existing = this.getExtEEPROMAddr(fileName);
+      const endAddr = this.getExtEEPROMAddr(null);
+      const oldLen = (existing !== EXTERNAL_EEPROM_SIZE) ? this.rd16Ext(existing) : 0;
       const nameBytes = new Uint8Array(fileName.length + 1);
       for (let i = 0; i < fileName.length; i++) {
         nameBytes[i] = fileName.charCodeAt(i) & 0xFF;
@@ -245,7 +244,13 @@
       nameBytes[fileName.length] = 0;
 
       const len = 2 + nameBytes.length + 2 + sysPROGEND;
-      if (addr + len + 2 > EXTERNAL_EEPROM_SIZE) return false;
+      const newAddr = endAddr - oldLen;
+      if (newAddr + len + 2 > EXTERNAL_EEPROM_SIZE) return false;
+
+      if (existing !== EXTERNAL_EEPROM_SIZE) {
+        this.removeExtEEPROM(fileName);
+      }
+      let addr = newAddr;
 
       this.wr16Ext(addr, len);
       this.external.set(nameBytes, addr + 2);

@@ -92,43 +92,45 @@ static int sysFORSTART;             // FOR フレーム表の先頭（= 動的�
 static int sysSLOTSTART;            // 数値スロット表の先頭（= FOR フレーム表の終端）
 
 /* **************************************************************************
-   エラーメッセージ（PROGMEM に配置）
+   エラーメッセージ（PROGMEM に NUL 区切り 1 本文字列として配置しポインタ配列を節約）
  * **************************************************************************/
-static const char string_0[] PROGMEM = "OK";
-static const char string_1[] PROGMEM = "Bad number";
-static const char string_2[] PROGMEM = "Line too long";
-static const char string_3[] PROGMEM = "Unexpected input";
-static const char string_4[] PROGMEM = "Unterminated string";
-static const char string_5[] PROGMEM = "Missing bracket";
-static const char string_6[] PROGMEM = "Error in expr";
-static const char string_7[] PROGMEM = "Numeric expr expected";
-static const char string_8[] PROGMEM = "String expr expected";
-static const char string_9[] PROGMEM = "Line number too big";
-static const char string_10[] PROGMEM = "Out of memory";
-static const char string_11[] PROGMEM = "Div by zero";
-static const char string_12[] PROGMEM = "Variable not found";
-static const char string_13[] PROGMEM = "Bad command";
-static const char string_14[] PROGMEM = "Bad line number";
-static const char string_15[] PROGMEM = "Break pressed";
-static const char string_16[] PROGMEM = "NEXT without FOR";
-static const char string_17[] PROGMEM = "STOP statement";
-static const char string_18[] PROGMEM = "Missing THEN in IF";
-static const char string_19[] PROGMEM = "RETURN without GOSUB";
-static const char string_20[] PROGMEM = "Wrong array dims";
-static const char string_21[] PROGMEM = "Bad array index";
-static const char string_22[] PROGMEM = "Bad string index";
-static const char string_23[] PROGMEM = "Error in VAL input";
-static const char string_24[] PROGMEM = "Bad parameter";
+static const char errorStrings[] PROGMEM =
+  "OK\0"
+  "Bad number\0"
+  "Line too long\0"
+  "Unexpected input\0"
+  "Unterminated string\0"
+  "Missing bracket\0"
+  "Error in expr\0"
+  "Numeric expr expected\0"
+  "String expr expected\0"
+  "Line number too big\0"
+  "Out of memory\0"
+  "Div by zero\0"
+  "Variable not found\0"
+  "Bad command\0"
+  "Bad line number\0"
+  "Break pressed\0"
+  "NEXT without FOR\0"
+  "STOP statement\0"
+  "Missing THEN in IF\0"
+  "RETURN without GOSUB\0"
+  "Wrong array dims\0"
+  "Bad array index\0"
+  "Bad string index\0"
+  "Error in VAL input\0"
+  "Bad parameter";
 
-const char* const errorTable[] PROGMEM = {
-  string_0, string_1, string_2, string_3,
-  string_4, string_5, string_6, string_7,
-  string_8, string_9, string_10, string_11,
-  string_12, string_13, string_14, string_15,
-  string_16, string_17, string_18, string_19,
-  string_20, string_21, string_22, string_23,
-  string_24
-};
+// NUL 区切り PROGMEM テーブルから idx 番目の文字列ポインタを返す共通補助関数
+static const char *nthProgMemStr(const char *p, uint8_t idx) {
+  while (idx--) p += strlen_P(p) + 1;
+  return p;
+}
+
+const char *getErrorMsg(uint8_t err) {
+  if (err > ERROR_BAD_PARAMETER) err = ERROR_UNEXPECTED_CMD;
+  return nthProgMemStr(errorStrings, err);
+}
 
 /* **************************************************************************
    キーワード表・トークン属性表（PROGMEM に配置）
@@ -139,7 +141,7 @@ static const char keywords[] PROGMEM =
   "AND\0OR\0NOT\0PRINT\0LET\0LIST\0RUN\0GOTO\0REM\0STOP\0INPUT\0CONT\0IF\0THEN\0"
   "LEN\0VAL\0RND\0INT\0STR$\0FOR\0TO\0STEP\0NEXT\0MOD\0NEW\0GOSUB\0RETURN\0DIM\0"
   "LEFT$\0RIGHT$\0MID$\0CLS\0PAUSE\0POSITION\0PIN\0PINMODE\0INKEY$\0SAVE\0LOAD\0"
-  "PINREAD\0ANALOGRD\0DIR\0DELETE\0SIN\0COS\0TAN\0EXP\0SQRT\0LOG\0IMG";
+  "PINREAD\0ANALOGRD\0DIR\0DELETE\0SIN\0COS\0TAN\0EXP\0SQRT\0LOG\0IMG\0ASC\0CHR$";
 
 #define TKN_ARGS_NUM_MASK   0x03    // bit0-1: 関数の引数の数
 #define TKN_RET_TYPE_STR    0x04    // bit2  : 戻り値が文字列
@@ -166,15 +168,81 @@ static const uint8_t tokenFormat[] PROGMEM = {
   P_, P_, P_, P_, P_, 0, P_, P_,                    // CLS PAUSE POSITION PIN PINMODE INKEY$ SAVE LOAD
   1, 1, P_, P_,                                     // PINREAD ANALOGRD DIR DELETE
   1, 1, 1, 1, 1, 1,                                 // SIN COS TAN EXP SQRT LOG
-  P_                                                // IMG
+  P_,                                               // IMG
+  1 | S1, 1 | RS                                    // ASC CHR$
 };
 
 // 指定トークン番号に対応する PROGMEM 上のキーワード文字列を返す
 static const char *keywordPtr(uint8_t tok) {
-  const char *p = keywords;
-  for (uint8_t i = FIRST_NON_ALPHA_TOKEN; i < tok; i++)
-    p += strlen_P(p) + 1;
-  return p;
+  return nthProgMemStr(keywords, (uint8_t)(tok - FIRST_NON_ALPHA_TOKEN));
+}
+
+const char *getKeywordPgm(uint8_t tok) {
+  return keywordPtr(tok);
+}
+
+// prefix（len 文字、大文字小文字無視）に前方一致するキーワードの *matchIdx 番目を PROGMEM から返す。
+// 候補末尾を超えた場合は先頭候補へ折り返し *matchIdx を 0 に戻す。
+const char *findKeywordMatch(const char *prefix, uint8_t len, uint8_t *matchIdx, char *suffixChar) {
+  const char *kw = keywordPtr(FIRST_IDENT_TOKEN);
+  const char *best = NULL;
+  uint8_t bestTok = 0, found = 0;
+  for (uint8_t t = FIRST_IDENT_TOKEN; t <= LAST_IDENT_TOKEN; t++) {
+#if !GPIO
+    if (t != TOKEN_PIN && t != TOKEN_PINMODE && t != TOKEN_PINREAD && t != TOKEN_ANALOGRD)
+#endif
+    {
+      uint8_t i = 0;
+      for (; i < len; i++) {
+        uint8_t kc = pgm_read_byte(kw + i);
+        if (!kc || (((uint8_t)prefix[i] ^ kc) & 0xDF)) break;
+      }
+      if (i == len) {
+        if (found == 0 || found == *matchIdx) { best = kw; bestTok = t; }
+        if (found++ == *matchIdx) goto done;
+      }
+    }
+    kw += strlen_P(kw) + 1;
+  }
+  if (!best) return NULL;
+  *matchIdx = 0;
+done:
+  uint8_t fmt = pgm_read_byte(&tokenFormat[bestTok - FIRST_NON_ALPHA_TOKEN]);
+  *suffixChar = (fmt & TKN_ARGS_NUM_MASK) ? '(' : ((fmt & TKN_FMT_POST) ? ' ' : 0);
+  return best;
+}
+
+/* **************************************************************************
+   軽量 Xorshift16 乱数生成器 & 数値補助（stdlib rand / libm floorf を排除）
+ * **************************************************************************/
+static uint16_t rngState = 0;               // .bss 配置（初回使用時に非ゼロ初期化）
+
+void basic_seedRnd(uint16_t entropy) {
+  rngState ^= entropy;
+}
+
+static __attribute__((noinline)) float nextRndFloat() {
+  uint16_t x = rngState ? rngState : 0xACE1U;
+  x ^= (uint16_t)(x << 7);
+  x ^= (uint16_t)(x >> 9);
+  x ^= (uint16_t)(x << 8);
+  rngState = x;
+  // 1..65535 → [0.0, 1.0) の厳密な半開区間（ソフト float 除算を使わず高速）
+  return (float)(uint16_t)(x - 1) * (1.0f / 65536.0f);
+}
+
+static __attribute__((noinline)) float fastFloor(float x) {
+  // |x| >= 2^23 または NaN/Inf は IEEE754 単精度では小数部を持たない（fabsf は 1 命令）
+  if (!(fabsf(x) < 8388608.0f)) return x;
+  int32_t i = (int32_t)x;
+  float fi = (float)i;
+  return (x < fi) ? (fi - 1.0f) : fi;
+}
+
+// 数値が [lo, hi]（lo = 0 または 1, hi = 0..65535）内かつ NaN でないか検証する共通補助関数
+// 整数引数にすることで呼び出し側の 4B float 定数ロードとレジスタ圧迫を防ぐ
+static __attribute__((noinline)) bool floatInU16(float f, uint8_t lo, uint16_t hi) {
+  return (f >= (float)lo && f <= (float)hi);
 }
 
 /* **************************************************************************
@@ -206,38 +274,44 @@ static bool     jumped;                 // 文の実行で制御が移動した
 static bool     endRun;                 // プログラム終了要求（終端到達 / NEW / LOAD）
 static bool     noSep;                  // 次の文の前に ':' が不要（IF ... THEN の直後）
 static uint16_t stopLineOff = DIRECT_LINE_OFF; // CONT の再開行（DIRECT_LINE_OFF = 無効）
-static uint16_t stopTokOff;             // CONT の再開トークンオフセット
+static uint8_t  stopTokOff;             // CONT の再開行内オフセット（0〜254）
 
 static bool     tokensLinked;           // mem[] 内のトークンが P-CODE リンク済みか
 static uint8_t  numSlots;               // 確保済みの数値変数スロット数（0〜63）
 static uint8_t  numForFrames;           // 確保済みの FOR フレーム数
 
-// 数値変数スロット（8 バイト固定）の定義
-//   [0..3] float    val     : 現在の数値
-//   [4..5] uint16_t nameOff : mem[] 内の変数名へのオフセット
-//   [6]    uint8_t  nameLen : 変数名のバイト数（1〜8）
-//   [7]    uint8_t  flags   : bit0=初期化済, bit1=FOR有効, bit2..7=FORフレーム番号(1〜63)
-#define SLOT_SIZE           8
+// 数値変数スロット（6 バイト固定に圧縮: 旧 8B から -2B/変数）
+//   [0..3] float   val  : 現在の数値
+//   [4]    uint8_t lo   : nameOff 下位 8bit（mem[] 内の変数名オフセット）
+//   [5]    uint8_t meta : bit0..2=nameOff上位3bit(0..2047), bit3..5=(nameLen-1)(0..7),
+//                         bit6=初期化済(SLOT_INIT), bit7=FOR有効(SLOT_FOR_ACTIVE)
+#define SLOT_SIZE           6
 #define MAX_NUM_SLOTS       63
-#define SLOT_INIT           0x01
-#define SLOT_FOR_ACTIVE     0x02
+#define SLOT_INIT           0x40
+#define SLOT_FOR_ACTIVE     0x80
 
 // FOR ループ制御フレーム（12 バイト固定）の定義
 //   [0..3]  float    step    : 増分（STEP）
 //   [4..7]  float    end     : 終値（TO）
 //   [8..9]  uint16_t lineOff : ループ先頭行のオフセット（DIRECT_LINE_OFF なら入力バッファ）
-//   [10..11]uint16_t tokOff  : ループ先頭トークンのオフセット
+//   [10]    uint8_t  tokOff  : ループ先頭トークンの行内相対オフセット（0〜254）
+//   [11]    uint8_t  slotIdx : 対応する数値スロット番号（0〜62）
 #define FOR_FRAME_SIZE      12
 
-static inline uint8_t *slotPtr(uint8_t slot) {
+static __attribute__((noinline)) uint8_t *slotPtr(uint8_t slot) {
   return &mem[MEMORY_SIZE - (int)(slot + 1) * SLOT_SIZE];
 }
 
-static inline uint8_t *forFramePtr(uint8_t forIdx) {
-  return &mem[sysSLOTSTART - (int)forIdx * FOR_FRAME_SIZE];
+static inline uint16_t slotNameOff(const uint8_t *sp) {
+  return ((uint16_t)(sp[5] & 0x07) << 8) | sp[4];
+}
+
+static inline uint8_t slotNameLen(const uint8_t *sp) {
+  return ((sp[5] >> 3) & 0x07) + 1;
 }
 
 static void clearRunState();
+static void clearVarsAndSlots();
 static void prepareForEdit();
 static void unlinkTokens();
 static void compilePCode();
@@ -305,14 +379,21 @@ static void printTokens(uint8_t *p) {
   }
 }
 
+// プログラム行 1 行を「行番号 文」形式で出力する（listProg / printProgLine 共用）
+static __attribute__((noinline)) void printLineAt(uint8_t *p) {
+  host_outputInt(rd16(p + 1));
+  host_outputChar(' ');
+  printTokens(p + 3);
+}
+
 static void listProg(uint16_t first, uint16_t last) {
   uint8_t *p = &mem[0];
+  host_resetPageLines();
   while (p < &mem[sysPROGEND]) {
     uint16_t lineNum = rd16(p + 1);
     if ((!first || lineNum >= first) && (!last || lineNum <= last)) {
-      host_outputInt(lineNum);
-      host_outputChar(' ');
-      printTokens(p + 3);
+      if (host_checkPageBreak()) return;
+      printLineAt(p);
       host_newLine();
     }
     p += *p;
@@ -349,11 +430,25 @@ uint16_t findEditLine(uint16_t n, int8_t dir, bool inclusive) {
 // 指定行を LIST と同じ書式（「行番号 文」）で 1 行だけ出力する（改行なし）
 void printProgLine(uint16_t lineNum) {
   uint8_t *p = findProgLine(lineNum, &mem[0]);
-  if (p < &mem[sysPROGEND] && rd16(p + 1) == lineNum) {
-    host_outputInt(lineNum);
-    host_outputChar(' ');
-    printTokens(p + 3);
+  if (p < &mem[sysPROGEND] && rd16(p + 1) == lineNum)
+    printLineAt(p);
+}
+
+// ロードしたプログラム領域の行長チェーン・行番号昇順・行末 EOL を検証する
+bool __attribute__((noinline)) validateProgram(uint16_t len) {
+  if (len > MEMORY_SIZE) return false;
+  uint16_t pos = 0;
+  uint16_t prevLine = 0;
+  while (pos < len) {
+    uint8_t lineLen = mem[pos];
+    if (lineLen < 4 || (uint16_t)(len - pos) < lineLen) return false;
+    uint16_t ln = rd16(&mem[pos + 1]);
+    if (ln == 0 || ln <= prevLine) return false;
+    if (mem[pos + lineLen - 1] != TOKEN_EOL) return false;
+    prevLine = ln;
+    pos += lineLen;
   }
+  return pos == len;
 }
 
 // プログラム行の追加・置換・削除。メモリ不足なら 0 を返す
@@ -424,59 +519,66 @@ static bool stackPushStr(const char *str) {
   return true;
 }
 
+// 文字列リテラル／変数本体を計算スタックへコピーせず 2B ポインタ参照（長さ 0 マーカー）として積む
+static __attribute__((noinline)) bool stackPushStrRef(const char *str) {
+  if (sysSTACKEND + 4 > sysVARSTART) return false;
+  wr16(&mem[sysSTACKEND], (uint16_t)(uintptr_t)str);
+  wr16(&mem[sysSTACKEND + 2], 0);
+  sysSTACKEND += 4;
+  return true;
+}
+
 static char *stackGetStr() {
   uint8_t *p = &mem[sysSTACKEND];
-  return (char *)(p - rd16(p - 2) - 2);
+  uint16_t len = rd16(p - 2);
+  return len ? (char *)(p - len - 2) : (char *)(uintptr_t)rd16(p - 4);
 }
 
-static char *stackPopStr() {
-  sysSTACKEND -= rd16(&mem[sysSTACKEND - 2]) + 2;
-  return (char *)&mem[sysSTACKEND];
+static __attribute__((noinline)) char *stackPopStr() {
+  uint16_t len = rd16(&mem[sysSTACKEND - 2]);
+  if (len) {
+    sysSTACKEND -= len + 2;
+    return (char *)&mem[sysSTACKEND];
+  }
+  sysSTACKEND -= 4;
+  return (char *)(uintptr_t)rd16(&mem[sysSTACKEND]);
 }
 
-// スタック上の 2 つの文字列を連結する
-static void stackAdd2Strs() {
-  int str2len = rd16(&mem[sysSTACKEND - 2]);
-  sysSTACKEND -= str2len + 2;
-  char *str2 = (char *)&mem[sysSTACKEND];
-  int str1len = rd16(&mem[sysSTACKEND - 2]);
-  sysSTACKEND -= str1len + 2;
+// スタック上の 2 つの文字列（実体／ゼロコピー参照の任意の組み合わせ）を連結する
+static bool stackAdd2Strs() {
+  char *s2 = stackPopStr();
+  char *s1 = stackPopStr();
+  int l1 = (int)strlen(s1);
+  int l2 = (int)strlen(s2) + 1;
+  int newLen = l1 + l2;
+  if (sysSTACKEND + newLen + 2 > sysVARSTART) return false;
   uint8_t *p = &mem[sysSTACKEND];
-  memmove(p + str1len - 1, str2, str2len);
-  int newLen = str1len + str2len - 1;
+  // s2 を最終位置へ先に移動（s1 が p 先頭にあっても [0..l1-1] とは重ならない）
+  memmove(p + l1, s2, l2);
+  if ((uint8_t *)s1 != p) memmove(p, s1, l1);
   wr16(p + newLen, (uint16_t)newLen);
   sysSTACKEND += newLen + 2;
+  return true;
 }
 
-// mode 0 = LEFT$, 1 = RIGHT$
-static void stackLeftOrRightStr(int len, int mode) {
-  int slen = rd16(&mem[sysSTACKEND - 2]);
-  len++;                                // NUL 終端分を含める
-  if (len > slen) len = slen;
-  if (len == slen) return;
-  sysSTACKEND -= slen + 2;
+// スタックトップの文字列から部分文字列を切り出して積み直す（0=LEFT$, 1=RIGHT$, 2=MID$）
+static __attribute__((noinline)) bool stackSubStr(int start, int len, uint8_t mode) {
+  char *s = stackPopStr();
+  int slen = (int)strlen(s);
+  int off = 0;
+  if (mode == 1) {
+    off = (len < slen) ? (slen - len) : 0;
+  } else if (mode == 2) {
+    off = (start - 1 < slen) ? (start - 1) : slen;
+  }
+  if (off + len > slen) len = slen - off;
+  if (sysSTACKEND + len + 3 > sysVARSTART) return false;
   uint8_t *p = &mem[sysSTACKEND];
-  if (mode == 0)
-    p[len - 1] = 0;
-  else
-    memmove(p, p + slen - len, len);
-  wr16(p + len, (uint16_t)len);
-  sysSTACKEND += len + 2;
-}
-
-static void stackMidStr(int start, int len) {
-  int slen = rd16(&mem[sysSTACKEND - 2]);
-  len++;
-  if (start > slen) start = slen;
-  start--;                              // BASIC の文字列位置は 1 始まり
-  if (start + len > slen) len = slen - start;
-  if (len == slen) return;
-  sysSTACKEND -= slen + 2;
-  uint8_t *p = &mem[sysSTACKEND];
-  memmove(p, p + start, len - 1);
-  p[len - 1] = 0;
-  wr16(p + len, (uint16_t)len);
-  sysSTACKEND += len + 2;
+  memmove(p, s + off, len);
+  p[len] = 0;
+  wr16(p + len + 1, (uint16_t)(len + 1));
+  sysSTACKEND += len + 3;
+  return true;
 }
 
 /* **************************************************************************
@@ -488,7 +590,7 @@ static void stackMidStr(int start, int len) {
 #define VAR_TYPE_STRING     0x08
 #define VAR_TYPE_STR_ARRAY  0x10
 
-#define DYN_FOR_SIZE        16      // val(4) + step(4) + end(4) + lineOff(2) + tokOff(2)
+#define DYN_FOR_SIZE        15      // val(4) + step(4) + end(4) + lineOff(2) + tokOff(1)
 
 // 識別子名の比較（英字の大文字小文字を同一視。bit5 の違いを無視する）
 static bool nameEq(const uint8_t *a, const uint8_t *b, uint8_t len) {
@@ -505,36 +607,61 @@ static uint8_t nameLength(const uint8_t *n) {
 }
 
 // 数値スロット表から名前で検索する（ダイレクトモードや VAL 関数からの参照用）
+// ※識別子末尾に bit7 が立っているため nameEq のみで長さ違いも確実に弾ける
 static int8_t findNumSlot(const uint8_t *name, uint8_t len) {
+  uint8_t *s = &mem[MEMORY_SIZE];
   for (uint8_t i = 0; i < numSlots; i++) {
-    uint8_t *s = slotPtr(i);
-    if (s[6] == len && nameEq(&mem[rd16(s + 4)], name, len))
+    s -= SLOT_SIZE;
+    if (nameEq(&mem[slotNameOff(s)], name, len))
       return (int8_t)i;
   }
   return -1;
 }
 
+// スロット番号に対応する FOR フレームを検索する（sysFORSTART=最新フレームから順に探索）
+static uint8_t *findSlotForFrame(uint8_t slot) {
+  for (uint8_t *fp = &mem[sysFORSTART]; fp < &mem[sysSLOTSTART]; fp += FOR_FRAME_SIZE) {
+    if (fp[11] == slot) return fp;
+  }
+  return NULL;
+}
+
+// 動的変数テーブル直近ヒットキャッシュ（K$ 連打や配列ループの線形探索を O(1) 化）
+// 動的変数領域の移動・解放時に必ず NULL へ無効化する。
+static uint8_t *lastVarPtr;
+
+static inline void invalidateVarCache() {
+  lastVarPtr = NULL;
+}
+
 // スロット変数用の FOR フレームを確保（または既存フレームを再利用）して返す
-static uint8_t *allocSlotForFrame(uint8_t *slot) {
-  uint8_t idx = slot[7] >> 2;
-  if (idx != 0) return forFramePtr(idx);            // 既に確保済みなら再利用（memmove 不要）
+static uint8_t *allocSlotForFrame(uint8_t slot) {
+  uint8_t *fp = findSlotForFrame(slot);
+  if (fp) return fp;                                // 既に確保済みなら再利用（memmove 不要）
   if (sysVARSTART - FOR_FRAME_SIZE < sysSTACKEND) return NULL;
   // 動的変数領域（文字列・配列）がある場合のみ 12 バイト下へずらす
   memmove(&mem[sysVARSTART - FOR_FRAME_SIZE], &mem[sysVARSTART], sysFORSTART - sysVARSTART);
   sysVARSTART -= FOR_FRAME_SIZE;
   sysFORSTART -= FOR_FRAME_SIZE;
-  idx = ++numForFrames;
-  slot[7] = (slot[7] & 0x03) | (idx << 2);
-  return forFramePtr(idx);
+  invalidateVarCache();
+  numForFrames++;
+  fp = &mem[sysFORSTART];
+  fp[11] = slot;
+  return fp;
 }
 
-// 動的変数テーブル（sysVARSTART 〜 sysFORSTART）から検索する
+// 動的変数テーブル（sysVARSTART 〜 sysFORSTART）から検索する（直近キャッシュ優先）
 static uint8_t *findVariable(const uint8_t *name, uint8_t len, uint8_t mask) {
-  uint8_t *p = &mem[sysVARSTART];
+  uint8_t *p = lastVarPtr;
+  if (p && (p[2] & mask) && nameEq(p + 3, name, len))
+    return p;
+  p = &mem[sysVARSTART];
   uint8_t *end = &mem[sysFORSTART];
   while (p < end) {
-    if ((p[2] & mask) && nameEq(p + 3, name, len))
+    if ((p[2] & mask) && nameEq(p + 3, name, len)) {
+      lastVarPtr = p;
       return p;
+    }
     p += rd16(p);
   }
   return NULL;
@@ -544,6 +671,7 @@ static void deleteVariableAt(uint8_t *pos) {
   int len = rd16(pos);
   memmove(&mem[sysVARSTART] + len, &mem[sysVARSTART], pos - &mem[sysVARSTART]);
   sysVARSTART += len;
+  invalidateVarCache();
 }
 
 static uint8_t *newVariable(const uint8_t *name, uint8_t len, uint8_t type, int dataBytes) {
@@ -573,7 +701,7 @@ static bool storeNumVariable(const uint8_t *name, uint8_t len, float val) {
   if (s >= 0) {
     uint8_t *sp = slotPtr((uint8_t)s);
     wrf(sp, val);
-    sp[7] |= SLOT_INIT;
+    sp[5] |= SLOT_INIT;
     return true;
   }
   uint8_t *p = findVariable(name, len, VAR_TYPE_NUM | VAR_TYPE_FORNEXT);
@@ -590,11 +718,19 @@ static bool storeStrVariable(const uint8_t *name, uint8_t len, const char *val) 
     int oldVlen = (int)rd16(p) - (3 + len);
     // 同じ長さ以下（余剰 8B 未満）なら変数領域の移動なしにその場で上書きする
     if (vlen <= oldVlen && oldVlen - vlen < 8) {
-      memcpy(p + 3 + len, val, vlen);
+      memmove(p + 3 + len, val, vlen);
       return true;
     }
   }
+  // ゼロコピー参照が動的変数領域内を指す場合は、replaceVariable の移動前に計算スタックへ退避する
+  bool pushed = false;
+  if ((const uint8_t *)val >= &mem[sysVARSTART] && (const uint8_t *)val < &mem[sysFORSTART]) {
+    if (!stackPushStr(val)) return false;
+    val = stackGetStr();
+    pushed = true;
+  }
   uint8_t *d = replaceVariable(name, len, VAR_TYPE_STRING, VAR_TYPE_STRING, vlen);
+  if (pushed) stackPopStr();
   if (!d) return false;
   memcpy(d, val, vlen);
   return true;
@@ -602,14 +738,14 @@ static bool storeStrVariable(const uint8_t *name, uint8_t len, const char *val) 
 
 // 動的 FOR 変数の作成（ダイレクトモードの FOR ループ等で使用）
 static bool storeDynForVariable(const uint8_t *name, uint8_t len, float start, float step, float end,
-                                uint16_t lineOff, uint16_t tokOff) {
+                                uint16_t lineOff, uint8_t tokOff) {
   uint8_t *d = replaceVariable(name, len, VAR_TYPE_NUM | VAR_TYPE_FORNEXT, VAR_TYPE_FORNEXT, DYN_FOR_SIZE);
   if (!d) return false;
   wrf(d, start);
   wrf(d + 4, step);
   wrf(d + 8, end);
   wr16(d + 12, lineOff);
-  wr16(d + 14, tokOff);
+  d[14] = tokOff;
   return true;
 }
 
@@ -619,8 +755,10 @@ static int createArray(const uint8_t *name, uint8_t len, bool isString) {
   int dimsTop = sysSTACKEND;
   long numElements = 1;
   for (int i = 0; i < numDims; i++) {
-    int dim = (int)rdf(&mem[dimsTop - 4 * (i + 1)]);
-    if (dim < 1) return ERROR_BAD_PARAMETER;
+    float fd = rdf(&mem[dimsTop - 4 * (i + 1)]);
+    if (!floatInU16(fd, 1, MEMORY_SIZE))
+      return (fd > (float)MEMORY_SIZE) ? ERROR_OUT_OF_MEMORY : ERROR_BAD_PARAMETER;
+    int dim = (int)fd;
     numElements *= dim;
     if (numElements > MEMORY_SIZE) return ERROR_OUT_OF_MEMORY;
   }
@@ -660,15 +798,29 @@ static int getArrayElemOffset(uint8_t **p, int *pOffset, int fastIdx) {
   int offset = 0;
   int base = 1;
   for (int i = 0; i < numArrayDims; i++) {
-    int index = (int)stackPopNum();
+    float fi = stackPopNum();
     int arrayDim = rd16(*p);
     *p += 2;
-    if (index < 1 || index > arrayDim)
+    if (!floatInU16(fi, 1, (uint16_t)arrayDim))
       return ERROR_ARRAY_SUBSCRIPT_OUT_RANGE;
+    int index = (int)fi;
     offset += base * (index - 1);
     base *= arrayDim;
   }
   *pOffset = offset;
+  return ERROR_NONE;
+}
+
+// 配列変数を検索し、要素データ先頭 *pData と通し番号 *pOffset を返す（4 関数共用）
+// 成功時、直近キャッシュ lastVarPtr に該当配列の変数ヘッダ先頭が入る。
+static __attribute__((noinline)) int findArrayElem(const uint8_t *name, uint8_t len, uint8_t type,
+                                                   int fastIdx, uint8_t **pData, int *pOffset) {
+  uint8_t *p = findVariable(name, len, type);
+  if (p == NULL) return ERROR_VARIABLE_NOT_FOUND;
+  p += 3 + len;
+  int ret = getArrayElemOffset(&p, pOffset, fastIdx);
+  if (ret) return ret;
+  *pData = p;
   return ERROR_NONE;
 }
 
@@ -680,11 +832,9 @@ static uint8_t *skipStrElems(uint8_t *p, int offset) {
 }
 
 static int setNumArrayElem(const uint8_t *name, uint8_t len, float val, int fastIdx) {
-  uint8_t *p = findVariable(name, len, VAR_TYPE_NUM_ARRAY);
-  if (p == NULL) return ERROR_VARIABLE_NOT_FOUND;
-  p += 3 + len;
+  uint8_t *p;
   int offset;
-  int ret = getArrayElemOffset(&p, &offset, fastIdx);
+  int ret = findArrayElem(name, len, VAR_TYPE_NUM_ARRAY, fastIdx, &p, &offset);
   if (ret) return ret;
   wrf(p + 4 * offset, val);
   return ERROR_NONE;
@@ -695,54 +845,40 @@ static int setStrArrayElem(const uint8_t *name, uint8_t len, int fastIdx) {
   char *newValPtr = stackPopStr();
   int newValLen = (int)strlen(newValPtr);
 
-  uint8_t *p1 = findVariable(name, len, VAR_TYPE_STR_ARRAY);
-  if (p1 == NULL) return ERROR_VARIABLE_NOT_FOUND;
-  uint8_t *p = p1 + 3 + len;
+  uint8_t *p;
   int offset;
-  int ret = getArrayElemOffset(&p, &offset, fastIdx);
+  int ret = findArrayElem(name, len, VAR_TYPE_STR_ARRAY, fastIdx, &p, &offset);
   if (ret) return ret;
+  uint8_t *p1 = lastVarPtr;                 // findArrayElem 成功直後の該当配列ヘッダ
   p = skipStrElems(p, offset);
 
   int bytesNeeded = newValLen - (int)strlen((char *)p);
   if (sysVARSTART - bytesNeeded < oldSTACKEND)
     return ERROR_OUT_OF_MEMORY;
   wr16(p1, (uint16_t)(rd16(p1) + bytesNeeded));
-  memmove(&mem[sysVARSTART - bytesNeeded], &mem[sysVARSTART], p - &mem[sysVARSTART]);
-  strcpy((char *)(p - bytesNeeded), newValPtr);
-  sysVARSTART -= bytesNeeded;
+  if (bytesNeeded) {
+    memmove(&mem[sysVARSTART - bytesNeeded], &mem[sysVARSTART], p - &mem[sysVARSTART]);
+    if ((uint8_t *)newValPtr >= &mem[sysVARSTART] && (uint8_t *)newValPtr < p)
+      newValPtr -= bytesNeeded;
+    sysVARSTART -= bytesNeeded;
+    invalidateVarCache();
+  }
+  memmove(p - bytesNeeded, newValPtr, newValLen + 1);
   return ERROR_NONE;
 }
 
 static float lookupNumArrayElem(const uint8_t *name, uint8_t len, int *error, int fastIdx) {
-  uint8_t *p = findVariable(name, len, VAR_TYPE_NUM_ARRAY);
-  if (p == NULL) {
-    *error = ERROR_VARIABLE_NOT_FOUND;
-    return 0.0f;
-  }
-  p += 3 + len;
+  uint8_t *p;
   int offset;
-  int ret = getArrayElemOffset(&p, &offset, fastIdx);
-  if (ret) {
-    *error = ret;
-    return 0.0f;
-  }
-  return rdf(p + 4 * offset);
+  *error = findArrayElem(name, len, VAR_TYPE_NUM_ARRAY, fastIdx, &p, &offset);
+  return *error ? 0.0f : rdf(p + 4 * offset);
 }
 
 static char *lookupStrArrayElem(const uint8_t *name, uint8_t len, int *error, int fastIdx) {
-  uint8_t *p = findVariable(name, len, VAR_TYPE_STR_ARRAY);
-  if (p == NULL) {
-    *error = ERROR_VARIABLE_NOT_FOUND;
-    return NULL;
-  }
-  p += 3 + len;
+  uint8_t *p;
   int offset;
-  int ret = getArrayElemOffset(&p, &offset, fastIdx);
-  if (ret) {
-    *error = ret;
-    return NULL;
-  }
-  return (char *)skipStrElems(p, offset);
+  *error = findArrayElem(name, len, VAR_TYPE_STR_ARRAY, fastIdx, &p, &offset);
+  return *error ? NULL : (char *)skipStrElems(p, offset);
 }
 
 /* **************************************************************************
@@ -761,7 +897,8 @@ static uint8_t *nextTokenPtr(uint8_t *p) {
 }
 
 // プログラム領域内のトークン列を走査し、P-CODE 命令（変数スロット・行オフセット）を付与する
-static __attribute__((noinline)) void linkTokensOnly() {
+// allowAlloc = false のときは既存スロットのみ再バインドし、稼働中の動的変数領域を破壊しない
+static __attribute__((noinline)) void linkTokensOnly(bool allowAlloc) {
   uint8_t *line = &mem[0];
   uint8_t *progEnd = &mem[sysPROGEND];
   while (line < progEnd) {
@@ -777,15 +914,15 @@ static __attribute__((noinline)) void linkTokensOnly() {
         // 単純数値変数（末尾 '$' でなく、直後が '(' の配列でもない）をスロットへリンク
         if (!isStr && *next != TOKEN_LBRACKET) {
           int8_t s = findNumSlot(name, len);
-          if (s < 0 && numSlots < MAX_NUM_SLOTS && sysSLOTSTART - SLOT_SIZE >= sysPROGEND + 16) {
+          if (allowAlloc && s < 0 && numSlots < MAX_NUM_SLOTS && sysSLOTSTART - SLOT_SIZE >= sysPROGEND + 16) {
             s = (int8_t)numSlots++;
             sysSLOTSTART -= SLOT_SIZE;
             sysFORSTART = sysVARSTART = sysSLOTSTART;
             uint8_t *sp = slotPtr((uint8_t)s);
+            uint16_t off = (uint16_t)(name - mem);
             wrf(sp, 0.0f);
-            wr16(sp + 4, (uint16_t)(name - mem));
-            sp[6] = len;
-            sp[7] = 0;
+            sp[4] = (uint8_t)(off & 0xFF);
+            sp[5] = (uint8_t)(((off >> 8) & 0x07) | ((uint8_t)(len - 1) << 3));
           }
           if (s >= 0) *p = PCODE_VAR_BASE | (uint8_t)s;
         }
@@ -810,17 +947,18 @@ static __attribute__((noinline)) void linkTokensOnly() {
 
 // RUN 開始時の P-CODE コンパイル（既にリンク済みならスロット値の初期化のみ行う）
 static void compilePCode() {
+  invalidateVarCache();
   if (tokensLinked) {
     sysVARSTART = sysFORSTART = sysSLOTSTART;
     numForFrames = 0;
-    for (uint8_t i = 0; i < numSlots; i++)
-      slotPtr(i)[7] = 0;
+    for (uint8_t *sp = &mem[sysSLOTSTART]; sp < &mem[MEMORY_SIZE]; sp += SLOT_SIZE)
+      sp[5] &= 0x3F;                        // SLOT_INIT と SLOT_FOR_ACTIVE のみクリア
     return;
   }
   numSlots = 0;
   numForFrames = 0;
   sysSLOTSTART = sysFORSTART = sysVARSTART = MEMORY_SIZE;
-  linkTokensOnly();
+  linkTokensOnly(true);
 }
 
 // P-CODE 命令を元の標準トークンへ戻す（変数テーブルの値は保持する。SAVE 時に使用）
@@ -850,6 +988,7 @@ static __attribute__((noinline)) void unlinkTokens() {
 static __attribute__((noinline)) void prepareForEdit() {
   unlinkTokens();
   clearRunState();
+  invalidateVarCache();
 
   // FOR フレーム領域を解放する
   if (numForFrames > 0) {
@@ -865,13 +1004,13 @@ static __attribute__((noinline)) void prepareForEdit() {
     uint8_t s = --numSlots;
     uint8_t *sp = slotPtr(s);               // sp == &mem[sysSLOTSTART]
     float val = rdf(sp);
-    uint16_t nameOff = rd16(sp + 4);
-    uint8_t len = sp[6];
-    uint8_t flags = sp[7];
+    uint16_t nameOff = slotNameOff(sp);
+    uint8_t len = slotNameLen(sp);
+    uint8_t flags = sp[5];
     uint8_t nameBuf[MAX_IDENT_LEN];
     memcpy(nameBuf, &mem[nameOff], len);
 
-    // スロット 1 個（8B）を解放して動的変数領域を上へ詰める
+    // スロット 1 個（6B）を解放して動的変数領域を上へ詰める
     memmove(&mem[sysVARSTART + SLOT_SIZE], &mem[sysVARSTART], sysSLOTSTART - sysVARSTART);
     sysVARSTART += SLOT_SIZE;
     sysFORSTART += SLOT_SIZE;
@@ -890,208 +1029,201 @@ static __attribute__((noinline)) void prepareForEdit() {
 }
 
 /* **************************************************************************
-   GOSUB スタック（1 エントリ 4 バイト: [行オフセット 2B][トークンオフセット 2B]）
+   GOSUB スタック（1 エントリ 3 バイト: [行オフセット 2B][行内トークンオフセット 1B]）
  * **************************************************************************/
-#define GOSUB_ENTRY_SIZE    4
+#define GOSUB_ENTRY_SIZE    3
 
-static bool gosubStackPush(uint16_t lineOff, uint16_t tokOff) {
+static bool gosubStackPush(uint16_t lineOff, uint8_t tokOff) {
   if (sysSTACKEND + GOSUB_ENTRY_SIZE > sysVARSTART) return false;
   wr16(&mem[sysSTACKSTART], lineOff);
-  wr16(&mem[sysSTACKSTART + 2], tokOff);
+  mem[sysSTACKSTART + 2] = tokOff;
   sysSTACKSTART += GOSUB_ENTRY_SIZE;
   sysSTACKEND = sysSTACKSTART;
   return true;
 }
 
-static bool gosubStackPop(uint16_t *lineOff, uint16_t *tokOff) {
+static bool gosubStackPop(uint16_t *lineOff, uint8_t *tokOff) {
   if (sysSTACKSTART <= sysPROGEND) return false;
   sysSTACKSTART -= GOSUB_ENTRY_SIZE;
   sysSTACKEND = sysSTACKSTART;
   *lineOff = rd16(&mem[sysSTACKSTART]);
-  *tokOff = rd16(&mem[sysSTACKSTART + 2]);
+  *tokOff = mem[sysSTACKSTART + 2];
   return true;
 }
 
 /* **************************************************************************
    字句解析（ソース文字列 → 中間コード列）
+   状態は tokenize() 内のローカル変数に保持し、静的 RAM 削減とレジスタ直展開による省 Flash を両立
  * **************************************************************************/
-static uint8_t *tokenIn, *tokenOut;
-static int tokenOutLeft;
-static uint8_t lastEmittedToken;
-
-static bool reserve(int n) {
-  if (tokenOutLeft <= n) return false;
-  tokenOutLeft -= n;
-  return true;
-}
-
-// 1 トークン変換する。-1 = 行末, 0 = 成功, 正の値 = エラー番号
-static int nextToken() {
-  while (*tokenIn == ' ') tokenIn++;
-  uint8_t c = *tokenIn;
-
-  if (c == 0) {
-    *tokenOut++ = TOKEN_EOL;
-    tokenOutLeft--;
-    return -1;
-  }
-
-  // 数値定数: [0-9.]+
-  if (isdigit(c) || c == '.') {
-    bool gotDecimal = false;
-    char numStr[MAX_NUMBER_LEN + 1];
-    uint8_t numLen = 0;
-    uint32_t iv = 0;
-    do {
-      if (numLen == MAX_NUMBER_LEN) return ERROR_LEXER_BAD_NUM;
-      if (*tokenIn == '.') {
-        if (gotDecimal) return ERROR_LEXER_BAD_NUM;
-        gotDecimal = true;
-      } else {
-        iv = iv * 10 + (*tokenIn - '0');
-      }
-      numStr[numLen++] = *tokenIn++;
-    } while (isdigit(*tokenIn) || *tokenIn == '.');
-    numStr[numLen] = 0;
-
-    uint8_t emitted;
-    if (!gotDecimal && numLen <= 9) {
-      // GOTO / GOSUB / THEN 直後の行番号は P-CODE 置換用に 2 バイト幅（TOKEN_WORD）で出力する
-      bool isJumpNum = (lastEmittedToken == TOKEN_GOTO ||
-                        lastEmittedToken == TOKEN_GOSUB ||
-                        lastEmittedToken == TOKEN_THEN);
-      if (iv < 256 && !isJumpNum) {
-        if (!reserve(2)) return ERROR_LEXER_TOO_LONG;
-        *tokenOut++ = emitted = TOKEN_BYTE;
-        *tokenOut++ = (uint8_t)iv;
-      } else if (iv < 65536UL) {
-        if (!reserve(3)) return ERROR_LEXER_TOO_LONG;
-        *tokenOut++ = emitted = TOKEN_WORD;
-        wr16(tokenOut, (uint16_t)iv);
-        tokenOut += 2;
-      } else {
-        if (!reserve(5)) return ERROR_LEXER_TOO_LONG;
-        int32_t lv = (int32_t)iv;
-        *tokenOut++ = emitted = TOKEN_INTEGER;
-        memcpy(tokenOut, &lv, 4);
-        tokenOut += 4;
-      }
-    } else {
-      if (!reserve(5)) return ERROR_LEXER_TOO_LONG;
-      *tokenOut++ = emitted = TOKEN_NUMBER;
-      wrf(tokenOut, host_strToFloat(numStr));
-      tokenOut += 4;
-    }
-    lastEmittedToken = emitted;
-    return 0;
-  }
-
-  // 識別子またはキーワード: [a-zA-Z][a-zA-Z0-9]*[$]
-  if (isalpha(c)) {
-    char identStr[MAX_IDENT_LEN + 1];
-    uint8_t identLen = 0;
-    identStr[identLen++] = *tokenIn++;
-    while (isalnum(*tokenIn) || *tokenIn == '$') {
-      if (identLen < MAX_IDENT_LEN)
-        identStr[identLen++] = *tokenIn;
-      tokenIn++;
-    }
-    identStr[identLen] = 0;
-
-    // 予約語と一致するか調べる
-    const char *kw = keywordPtr(FIRST_IDENT_TOKEN);
-    for (uint8_t t = FIRST_IDENT_TOKEN; t <= LAST_IDENT_TOKEN; t++) {
-      if (strcasecmp_P(identStr, kw) == 0) {
-        if (!reserve(1)) return ERROR_LEXER_TOO_LONG;
-        *tokenOut++ = lastEmittedToken = t;
-        if (t == TOKEN_REM) {
-          while (*tokenIn == ' ') tokenIn++;
-          int n = (int)strlen((char *)tokenIn);
-          if (!reserve(n + 2)) return ERROR_LEXER_TOO_LONG;
-          *tokenOut++ = TOKEN_STRING;
-          memcpy(tokenOut, tokenIn, n + 1);
-          tokenOut += n + 1;
-          tokenIn += n;
-        }
-        return 0;
-      }
-      kw += strlen_P(kw) + 1;
-    }
-
-    // 変数名（'$' は末尾のみ可）
-    char *dollarPos = strchr(identStr, '$');
-    if (dollarPos && dollarPos != &identStr[identLen - 1]) return ERROR_LEXER_UNEXPECTED_INPUT;
-    if (!reserve(1 + identLen)) return ERROR_LEXER_TOO_LONG;
-    *tokenOut++ = lastEmittedToken = TOKEN_IDENT;
-    memcpy(tokenOut, identStr, identLen);
-    tokenOut[identLen - 1] |= 0x80;
-    tokenOut += identLen;
-    return 0;
-  }
-
-  // 文字列リテラル: "..."（"" はエスケープされた " 1 文字）
-  if (c == '"') {
-    if (!reserve(1)) return ERROR_LEXER_TOO_LONG;
-    *tokenOut++ = lastEmittedToken = TOKEN_STRING;
-    tokenIn++;
-    for (;;) {
-      if (!*tokenIn) return ERROR_LEXER_UNTERMINATED_STRING;
-      if (*tokenIn == '"') {
-        if (tokenIn[1] != '"') break;
-        tokenIn++;
-      }
-      if (!reserve(1)) return ERROR_LEXER_TOO_LONG;
-      *tokenOut++ = *tokenIn++;
-    }
-    tokenIn++;
-    if (!reserve(1)) return ERROR_LEXER_TOO_LONG;
-    *tokenOut++ = 0;
-    return 0;
-  }
-
-  // 演算子・区切り記号
-  uint8_t t;
-  switch (c) {
-    case '(': t = TOKEN_LBRACKET; break;
-    case ')': t = TOKEN_RBRACKET; break;
-    case '+': t = TOKEN_PLUS; break;
-    case '-': t = TOKEN_MINUS; break;
-    case '*': t = TOKEN_MULT; break;
-    case '/': t = TOKEN_DIV; break;
-    case '=': t = TOKEN_EQUALS; break;
-    case ':': t = TOKEN_CMD_SEP; break;
-    case ';': t = TOKEN_SEMICOLON; break;
-    case ',': t = TOKEN_COMMA; break;
-    case '>':
-      if (tokenIn[1] == '=') { t = TOKEN_GT_EQ; tokenIn++; }
-      else t = TOKEN_GT;
-      break;
-    case '<':
-      if (tokenIn[1] == '>') { t = TOKEN_NOT_EQ; tokenIn++; }
-      else if (tokenIn[1] == '=') { t = TOKEN_LT_EQ; tokenIn++; }
-      else t = TOKEN_LT;
-      break;
-    default:
-      return ERROR_LEXER_UNEXPECTED_INPUT;
-  }
-  tokenIn++;
-  if (!reserve(1)) return ERROR_LEXER_TOO_LONG;
-  *tokenOut++ = lastEmittedToken = t;
-  return 0;
-}
-
 static int lastTokenizedLen;
 
+// 単一文字演算子・区切り記号テーブル（tokenize の大型 switch を置換して省 Flash 化）
+static const uint8_t singleOpChars[11] PROGMEM = { '(', ')', '+', '-', '*', '/', '=', ':', ';', ',', '?' };
+static const uint8_t singleOpToks[11]  PROGMEM = {
+  TOKEN_LBRACKET, TOKEN_RBRACKET, TOKEN_PLUS, TOKEN_MINUS, TOKEN_MULT, TOKEN_DIV, TOKEN_EQUALS,
+  TOKEN_CMD_SEP, TOKEN_SEMICOLON, TOKEN_COMMA, TOKEN_PRINT
+};
+
 int tokenize(uint8_t *input, uint8_t *output, int outputSize) {
-  tokenIn = input;
-  tokenOut = output;
-  tokenOutLeft = outputSize;
-  lastEmittedToken = 0;
-  int ret;
-  while ((ret = nextToken()) == 0) ;
-  if (ret > 0) return ret;
-  lastTokenizedLen = (int)(tokenOut - output);
-  return 0;
+  if (outputSize <= 0) return ERROR_LEXER_TOO_LONG;
+  uint8_t *in = input;
+  uint8_t *out = output;
+  uint8_t *outEnd = output + outputSize - 1;    // 末尾 TOKEN_EOL 用に 1 バイト予約
+  uint8_t lastTok = 0;
+
+  for (;;) {
+    while (*in == ' ') in++;
+    uint8_t c = *in;
+
+    if (c == 0) {
+      *out++ = TOKEN_EOL;
+      lastTokenizedLen = (int)(out - output);
+      return 0;
+    }
+
+    // 数値定数: [0-9.]+([eE][+-]?[0-9]+)?
+    if (isdigit(c) || c == '.') {
+      bool gotDecimal = false, gotDigit = false, gotExp = false;
+      char numStr[MAX_NUMBER_LEN + 1];
+      uint8_t numLen = 0;
+      uint32_t iv = 0;
+      do {
+        if (numLen == MAX_NUMBER_LEN) return ERROR_LEXER_BAD_NUM;
+        uint8_t ch = *in++;
+        if (ch == '.') {
+          if (gotDecimal) return ERROR_LEXER_BAD_NUM;
+          gotDecimal = true;
+        } else {
+          gotDigit = true;
+          iv = iv * 10 + (ch - '0');
+        }
+        numStr[numLen++] = ch;
+      } while (isdigit(*in) || *in == '.');
+      if (!gotDigit) return ERROR_LEXER_BAD_NUM;
+      // 指数部（例: 1e+07 / 2.5E-4）を認識し STR$ 出力と VAL() の整合性を確保
+      if (*in == 'e' || *in == 'E') {
+        uint8_t *p = in + 1;
+        if (*p == '+' || *p == '-') p++;
+        if (isdigit(*p)) {
+          gotExp = true;
+          while (isdigit(*p)) p++;
+          while (in < p) {
+            if (numLen == MAX_NUMBER_LEN) return ERROR_LEXER_BAD_NUM;
+            numStr[numLen++] = *in++;
+          }
+        }
+      }
+      numStr[numLen] = 0;
+
+      uint8_t emitted, payLen = 4;
+      uint32_t raw;
+      if (!gotDecimal && !gotExp && numLen <= 9) {
+        bool isJumpNum = (lastTok == TOKEN_GOTO || lastTok == TOKEN_GOSUB || lastTok == TOKEN_THEN);
+        raw = iv;
+        if (iv < 256 && !isJumpNum) {
+          emitted = TOKEN_BYTE; payLen = 1;
+        } else if (iv < 65536UL) {
+          emitted = TOKEN_WORD; payLen = 2;
+        } else {
+          emitted = TOKEN_INTEGER;
+        }
+      } else {
+        emitted = TOKEN_NUMBER;
+        float fv = host_strToFloat(numStr);
+        memcpy(&raw, &fv, 4);
+      }
+      if (out + 1 + payLen > outEnd) return ERROR_LEXER_TOO_LONG;
+      *out++ = lastTok = emitted;
+      memcpy(out, &raw, payLen);
+      out += payLen;
+      continue;
+    }
+
+    // 識別子またはキーワード: [a-zA-Z][a-zA-Z0-9]*[$]
+    if (isalpha(c)) {
+      char identStr[MAX_IDENT_LEN + 1];
+      uint8_t identLen = 0;
+      identStr[identLen++] = *in++;
+      while (isalnum(*in) || *in == '$') {
+        if (identLen < MAX_IDENT_LEN) identStr[identLen++] = *in;
+        in++;
+      }
+      identStr[identLen] = 0;
+
+      const char *kw = keywordPtr(FIRST_IDENT_TOKEN);
+      uint8_t matched = 0;
+      for (uint8_t t = FIRST_IDENT_TOKEN; t <= LAST_IDENT_TOKEN; t++) {
+        if (strcasecmp_P(identStr, kw) == 0) { matched = t; break; }
+        kw += strlen_P(kw) + 1;
+      }
+      if (matched) {
+        if (out >= outEnd) return ERROR_LEXER_TOO_LONG;
+        *out++ = lastTok = matched;
+        if (matched == TOKEN_REM) {
+          while (*in == ' ') in++;
+          int n = (int)strlen((char *)in);
+          if (outEnd - out < n + 2) return ERROR_LEXER_TOO_LONG;
+          *out++ = TOKEN_STRING;
+          memcpy(out, in, n + 1);
+          out += n + 1;
+          in += n;
+        }
+        continue;
+      }
+
+      // 変数名（'$' は末尾のみ可）
+      char *dollarPos = strchr(identStr, '$');
+      if (dollarPos && dollarPos != &identStr[identLen - 1]) return ERROR_LEXER_UNEXPECTED_INPUT;
+      if (outEnd - out < 1 + identLen) return ERROR_LEXER_TOO_LONG;
+      *out++ = lastTok = TOKEN_IDENT;
+      memcpy(out, identStr, identLen);
+      out[identLen - 1] |= 0x80;
+      out += identLen;
+      continue;
+    }
+
+    // 文字列リテラル: "..."（"" はエスケープされた " 1 文字）
+    if (c == '"') {
+      if (out >= outEnd) return ERROR_LEXER_TOO_LONG;
+      *out++ = lastTok = TOKEN_STRING;
+      in++;
+      for (;;) {
+        if (!*in) return ERROR_LEXER_UNTERMINATED_STRING;
+        if (*in == '"') {
+          if (in[1] != '"') break;
+          in++;
+        }
+        if (out >= outEnd) return ERROR_LEXER_TOO_LONG;
+        *out++ = *in++;
+      }
+      in++;
+      if (out >= outEnd) return ERROR_LEXER_TOO_LONG;
+      *out++ = 0;
+      continue;
+    }
+
+    // 演算子・区切り記号
+    uint8_t t = 0;
+    if (c == '>') {
+      if (in[1] == '=') { t = TOKEN_GT_EQ; in++; }
+      else t = TOKEN_GT;
+    } else if (c == '<') {
+      if (in[1] == '>') { t = TOKEN_NOT_EQ; in++; }
+      else if (in[1] == '=') { t = TOKEN_LT_EQ; in++; }
+      else t = TOKEN_LT;
+    } else {
+      for (uint8_t i = 0; i < 11; i++) {
+        if (c == pgm_read_byte(&singleOpChars[i])) {
+          t = pgm_read_byte(&singleOpToks[i]);
+          break;
+        }
+      }
+    }
+    if (!t) return ERROR_LEXER_UNEXPECTED_INPUT;
+    in++;
+    if (out >= outEnd) return ERROR_LEXER_TOO_LONG;
+    *out++ = lastTok = t;
+  }
 }
 
 /* **************************************************************************
@@ -1169,9 +1301,14 @@ static int parseSubscriptExpr(int *fastIdx) {
   float idx0 = 0;
   int val = expectNumber(&idx0);
   if (val) return val;
-  if (curToken == TOKEN_RBRACKET && fastIdx && idx0 > -32768.0f && idx0 <= 32767.0f) {
+  if (curToken == TOKEN_RBRACKET && fastIdx) {
     nextTok();
-    if (executeMode) *fastIdx = (int)idx0;
+    if (executeMode) {
+      // IEEE754 上位 16bit で 1.0f <= idx0 < 32768.0f（非 NaN）を 5 サイクルで判定
+      uint16_t hi16;
+      memcpy(&hi16, (const uint8_t *)&idx0 + 2, 2);
+      *fastIdx = (hi16 >= 0x3F80U && hi16 < 0x4700U) ? (int)idx0 : 0;
+    }
     return 0;
   }
   if (fastIdx) *fastIdx = FAST_IDX_NONE;
@@ -1192,6 +1329,17 @@ static int parseSubscriptExpr(int *fastIdx) {
   if (executeMode && !stackPushNum((float)numDims))
     return ERROR_OUT_OF_MEMORY;
   return 0;
+}
+
+// 1 引数数学関数テーブル（TOKEN_SIN〜TOKEN_LOG に対応、PROGMEM 配置で分岐コードを削減）
+// ※AVR <math.h> の sin/cos 等は double (*)(double)（32bit 単精度）宣言のため double で統一
+typedef double (*MathFn)(double);
+static const MathFn mathFns[6] PROGMEM = { sin, cos, tan, exp, sqrt, log };
+
+// STR$ 用の一時変換バッファ（16B）を parseFnCallExpr から分離し、関数入れ子時のスタック消費を -16B/段 削減
+static __attribute__((noinline)) bool pushFloatAsStr(float f) {
+  char buf[16];
+  return stackPushStr(host_floatToStr(f, buf));
 }
 
 // 組み込み関数呼び出し（数値引数は C のローカル配列で受け取り計算スタックを使わない）
@@ -1224,13 +1372,11 @@ static __attribute__((noinline)) int parseFnCallExpr(float *out) {
     int tmp;
     switch (op) {
       case TOKEN_INT:
-        *out = floorf(argNums[0]);
+        *out = fastFloor(argNums[0]);
         break;
-      case TOKEN_STR: {
-          char buf[16];
-          if (!stackPushStr(host_floatToStr(argNums[0], buf)))
-            return ERROR_OUT_OF_MEMORY;
-        }
+      case TOKEN_STR:
+        if (!pushFloatAsStr(argNums[0]))
+          return ERROR_OUT_OF_MEMORY;
         break;
       case TOKEN_LEN:
         *out = (float)strlen(stackPopStr());
@@ -1241,32 +1387,39 @@ static __attribute__((noinline)) int parseFnCallExpr(float *out) {
           uint8_t *savedBuf = tokenBuffer;
           int oldStackEnd = sysSTACKEND;
           int val = tokenize((uint8_t *)stackGetStr(), &mem[sysSTACKEND], sysVARSTART - sysSTACKEND);
-          if (val) return (val == ERROR_LEXER_TOO_LONG) ? ERROR_OUT_OF_MEMORY : ERROR_IN_VAL_INPUT;
+          if (val) {
+            sysSTACKEND = oldStackEnd;
+            return (val == ERROR_LEXER_TOO_LONG) ? ERROR_OUT_OF_MEMORY : ERROR_IN_VAL_INPUT;
+          }
           tokenBuffer = &mem[sysSTACKEND];
-          sysSTACKEND = (int)(tokenOut - &mem[0]);
+          sysSTACKEND += lastTokenizedLen;
           nextTok();
           float f = 0.0f;
           val = parseExpression(&f);
-          if (val & ERROR_MASK) return (val == ERROR_OUT_OF_MEMORY) ? val : ERROR_IN_VAL_INPUT;
-          if (!IS_TYPE_NUM(val)) return ERROR_EXPR_EXPECTED_NUM;
-          sysSTACKEND = oldStackEnd;
-          stackPopStr();
-          *out = f;
+          bool trailing = (curToken != TOKEN_EOL);
           curToken = savedTok;
           tokenBuffer = savedBuf;
+          sysSTACKEND = oldStackEnd;
+          if (val & ERROR_MASK) return (val == ERROR_OUT_OF_MEMORY) ? val : ERROR_IN_VAL_INPUT;
+          if (!IS_TYPE_NUM(val)) return ERROR_EXPR_EXPECTED_NUM;
+          if (trailing) return ERROR_IN_VAL_INPUT;
+          stackPopStr();
+          *out = f;
         }
         break;
       case TOKEN_LEFT:
       case TOKEN_RIGHT:
         tmp = (int)argNums[1];
         if (tmp < 0) return ERROR_STR_SUBSCRIPT_OUT_RANGE;
-        stackLeftOrRightStr(tmp, op == TOKEN_RIGHT);
+        if (!stackSubStr(1, tmp, op == TOKEN_RIGHT ? 1 : 0))
+          return ERROR_OUT_OF_MEMORY;
         break;
       case TOKEN_MID: {
           int start = (int)argNums[1];
           tmp = (int)argNums[2];
           if (tmp < 0 || start < 1) return ERROR_STR_SUBSCRIPT_OUT_RANGE;
-          stackMidStr(start, tmp);
+          if (!stackSubStr(start, tmp, 2))
+            return ERROR_OUT_OF_MEMORY;
         }
         break;
 #if GPIO
@@ -1277,13 +1430,19 @@ static __attribute__((noinline)) int parseFnCallExpr(float *out) {
         *out = (float)host_analogRead((int)argNums[0]);
         break;
 #endif
-      case TOKEN_SIN:  *out = sinf(argNums[0]);  break;
-      case TOKEN_COS:  *out = cosf(argNums[0]);  break;
-      case TOKEN_TAN:  *out = tanf(argNums[0]);  break;
-      case TOKEN_EXP:  *out = expf(argNums[0]);  break;
-      case TOKEN_SQRT: *out = sqrtf(argNums[0]); break;
-      case TOKEN_LOG:  *out = logf(argNums[0]);  break;
+      case TOKEN_ASC:  *out = (float)(uint8_t)stackPopStr()[0]; break;
+      case TOKEN_CHR: {
+          if (!floatInU16(argNums[0], 0, 255)) return ERROR_BAD_PARAMETER;
+          char str[2] = { (char)(uint8_t)argNums[0], 0 };
+          if (!stackPushStr(str)) return ERROR_OUT_OF_MEMORY;
+        }
+        break;
       default:
+        if (op >= TOKEN_SIN && op <= TOKEN_LOG) {
+          MathFn fn = (MathFn)pgm_read_word(&mathFns[op - TOKEN_SIN]);
+          *out = (float)fn((double)argNums[0]);
+          break;
+        }
         return ERROR_UNEXPECTED_TOKEN;
     }
   }
@@ -1308,7 +1467,7 @@ static int parseIdentifierExpr(float *out) {
       if (isStr) {
         char *str = lookupStrArrayElem(name, len, &error, fastIdx);
         if (error) return error;
-        if (!stackPushStr(str)) return ERROR_OUT_OF_MEMORY;
+        if (!stackPushStrRef(str)) return ERROR_OUT_OF_MEMORY;
       } else {
         *out = lookupNumArrayElem(name, len, &error, fastIdx);
         if (error) return error;
@@ -1318,12 +1477,12 @@ static int parseIdentifierExpr(float *out) {
     if (isStr) {
       uint8_t *p = findVariable(name, len, VAR_TYPE_STRING);
       if (!p) return ERROR_VARIABLE_NOT_FOUND;
-      if (!stackPushStr((char *)(p + 3 + len))) return ERROR_OUT_OF_MEMORY;
+      if (!stackPushStrRef((char *)(p + 3 + len))) return ERROR_OUT_OF_MEMORY;
     } else {
       int8_t s = findNumSlot(name, len);
       if (s >= 0) {
         uint8_t *sp = slotPtr((uint8_t)s);
-        if (!(sp[7] & SLOT_INIT)) return ERROR_VARIABLE_NOT_FOUND;
+        if (!(sp[5] & SLOT_INIT)) return ERROR_VARIABLE_NOT_FOUND;
         *out = rdf(sp);
       } else {
         uint8_t *p = findVariable(name, len, VAR_TYPE_NUM | VAR_TYPE_FORNEXT);
@@ -1339,7 +1498,7 @@ static int parseStringExpr() {
   const char *s = (const char *)tokenBuffer;
   tokenBuffer += strlen(s) + 1;
   nextTok();
-  if (executeMode && !stackPushStr(s))
+  if (executeMode && !stackPushStrRef(s))
     return ERROR_OUT_OF_MEMORY;
   return TYPE_STRING;
 }
@@ -1368,10 +1527,10 @@ static int parseUnaryNumExp(float *out) {
 static int parsePrimary(float *out) {
   if (IS_PCODE_VAR(curToken)) {
     uint8_t *sp = slotPtr(curToken & PCODE_VAR_MASK);
-    tokenBuffer += sp[6];                   // 変数名バイト列を一気にスキップ
+    tokenBuffer += slotNameLen(sp);         // 変数名バイト列を一気にスキップ
     nextTok();
     if (executeMode) {
-      if (!(sp[7] & SLOT_INIT)) return ERROR_VARIABLE_NOT_FOUND;
+      if (!(sp[5] & SLOT_INIT)) return ERROR_VARIABLE_NOT_FOUND;
       *out = rdf(sp);
     }
     return TYPE_NUMBER;
@@ -1387,35 +1546,26 @@ static int parsePrimary(float *out) {
     case TOKEN_LBRACKET:  return parseParenExpr(out);
     case TOKEN_RND:
       nextTok();
-      if (executeMode) *out = (float)rand() / (float)RAND_MAX;
+      if (executeMode) *out = nextRndFloat();
       return TYPE_NUMBER;
     case TOKEN_INKEY:
       nextTok();
       if (executeMode) {
-        char str[2] = { host_getKey(), 0 };
+        char str[2] = { (char)host_getKey(), 0 };
         if (!stackPushStr(str)) return ERROR_OUT_OF_MEMORY;
       }
       return TYPE_STRING;
     case TOKEN_MINUS:
     case TOKEN_NOT:       return parseUnaryNumExp(out);
-    case TOKEN_INT:
-    case TOKEN_STR:
-    case TOKEN_LEN:
-    case TOKEN_VAL:
-    case TOKEN_LEFT:
-    case TOKEN_RIGHT:
-    case TOKEN_MID:
-#if GPIO
-    case TOKEN_PINREAD:
-    case TOKEN_ANALOGRD:
+    default:
+      // 引数を持つ組み込み関数（tokenFormat の引数数ビット != 0）を一括ディスパッチ
+      if (curToken >= FIRST_IDENT_TOKEN && curToken <= LAST_IDENT_TOKEN &&
+#if !GPIO
+          curToken != TOKEN_PINREAD && curToken != TOKEN_ANALOGRD &&
 #endif
-    case TOKEN_SIN:
-    case TOKEN_COS:
-    case TOKEN_TAN:
-    case TOKEN_EXP:
-    case TOKEN_SQRT:
-    case TOKEN_LOG:       return parseFnCallExpr(out);
-    default:              return ERROR_UNEXPECTED_TOKEN;
+          (pgm_read_byte(&tokenFormat[curToken - FIRST_NON_ALPHA_TOKEN]) & TKN_ARGS_NUM_MASK))
+        return parseFnCallExpr(out);
+      return ERROR_UNEXPECTED_TOKEN;
   }
 }
 
@@ -1482,23 +1632,16 @@ static int parseBinOpRHS(int8_t exprPrec, int lhsVal, float *lhsNum) {
     }
     else if (IS_TYPE_STR(lhsVal) && IS_TYPE_STR(rhsVal)) {
       if (binOp == TOKEN_PLUS) {
-        if (executeMode) stackAdd2Strs();
+        if (executeMode && !stackAdd2Strs()) return ERROR_OUT_OF_MEMORY;
       }
       else if (binOp >= TOKEN_EQUALS && binOp <= TOKEN_LT_EQ) {
         if (executeMode) {
+          static const uint8_t strCmpMask[6] PROGMEM = { 1, 2, 4, 6, 3, 5 }; // =, >, <, <>, >=, <=
           char *r = stackPopStr();
           char *l = stackPopStr();
           int c = strcmp(l, r);
-          bool v;
-          switch (binOp) {
-            case TOKEN_EQUALS: v = (c == 0); break;
-            case TOKEN_NOT_EQ: v = (c != 0); break;
-            case TOKEN_GT:     v = (c >  0); break;
-            case TOKEN_LT:     v = (c <  0); break;
-            case TOKEN_GT_EQ:  v = (c >= 0); break;
-            default:           v = (c <= 0); break;
-          }
-          *lhsNum = v ? 1.0f : 0.0f;
+          uint8_t m = (c == 0) ? 1 : (c > 0 ? 2 : 4);
+          *lhsNum = (pgm_read_byte(&strCmpMask[binOp - TOKEN_EQUALS]) & m) ? 1.0f : 0.0f;
         }
         lhsVal = TYPE_NUMBER;
       }
@@ -1530,7 +1673,11 @@ static int expectUint(uint16_t *out) {
   float f = 0.0f;
   int val = expectNumber(&f);
   if (val) return val;
-  if (executeMode) *out = (uint16_t)f;
+  if (executeMode) {
+    if (!floatInU16(f, 0, 65535))
+      return (f > 65535.0f) ? ERROR_LINE_NUM_TOO_BIG : ERROR_BAD_LINE_NUM;
+    *out = (uint16_t)f;
+  }
   return 0;
 }
 
@@ -1550,31 +1697,32 @@ static void gotoLine(uint8_t *p) {
 }
 
 // 現在の文の直後（次の文の開始位置）をオフセット対として取得する（FOR / GOSUB / STOP 用）
-static void getNextStmtPos(uint16_t *lineOff, uint16_t *tokOff) {
+// tokOff は行先頭（またはダイレクトモードの activeInputBuf 先頭）からの 1B 相対オフセット（0〜254）
+static void getNextStmtPos(uint16_t *lineOff, uint8_t *tokOff) {
   if (curLine == NULL) {
     *lineOff = DIRECT_LINE_OFF;
     // ':' なら次のトークン位置、行末なら TOKEN_EOL 位置を指す
-    *tokOff = (uint16_t)((curToken == TOKEN_CMD_SEP ? tokenBuffer : tokenBuffer - 1) - activeInputBuf);
+    *tokOff = (uint8_t)((curToken == TOKEN_CMD_SEP ? tokenBuffer : tokenBuffer - 1) - activeInputBuf);
     return;
   }
   if (curToken == TOKEN_CMD_SEP) {
     *lineOff = (uint16_t)(curLine - mem);
-    *tokOff = (uint16_t)(tokenBuffer - mem);
+    *tokOff = (uint8_t)(tokenBuffer - curLine);
   } else {
     // 行末にある FOR / GOSUB は次の行の先頭を直接指すことで EOL 処理を省く
     uint8_t *nextLine = curLine + *curLine;
     if (nextLine < &mem[sysPROGEND]) {
       *lineOff = (uint16_t)(nextLine - mem);
-      *tokOff = (uint16_t)((nextLine + 3) - mem);
+      *tokOff = 3;
     } else {
       *lineOff = (uint16_t)(curLine - mem);
-      *tokOff = (uint16_t)((tokenBuffer - 1) - mem);
+      *tokOff = (uint8_t)((tokenBuffer - 1) - curLine);
     }
   }
 }
 
 // 保存しておいたオフセット位置から実行を再開する
-static void resumeAt(uint16_t lineOff, uint16_t tokOff) {
+static void resumeAt(uint16_t lineOff, uint8_t tokOff) {
   jumped = true;
   if (lineOff == DIRECT_LINE_OFF) {
     curLine = NULL;
@@ -1583,13 +1731,32 @@ static void resumeAt(uint16_t lineOff, uint16_t tokOff) {
   } else {
     curLine = &mem[lineOff];
     lineNumber = rd16(curLine + 1);
-    tokenBuffer = &mem[tokOff];
+    tokenBuffer = curLine + tokOff;
   }
   nextTok();
 }
 
 static uint8_t *findJumpTarget(uint16_t target) {
   return findProgLine(target, (curLine && lineNumber < target) ? curLine : &mem[0]);
+}
+
+// GOTO / GOSUB 共通の飛び先解決（P-CODE リンク済みアドレスは O(1) で取得）
+static __attribute__((noinline)) int readJumpTarget(uint8_t **dest) {
+  if (curToken == PCODE_LINE_ADDR) {
+    uint16_t off = rd16(tokenBuffer);
+    tokenBuffer += 2;
+    nextTok();
+    *dest = &mem[off];
+    return 0;
+  }
+  uint16_t target = 0;
+  int val = expectUint(&target);
+  if (val) return val;
+  if (executeMode) {
+    if (target == 0) return ERROR_BAD_LINE_NUM;
+    *dest = findJumpTarget(target);
+  }
+  return 0;
 }
 
 /* **************************************************************************
@@ -1613,42 +1780,21 @@ static int parse_RUN() {
 
 static int parse_GOTO() {
   nextTok();
-  if (curToken == PCODE_LINE_ADDR) {
-    uint16_t off = rd16(tokenBuffer);
-    tokenBuffer += 2;
-    if (executeMode) gotoLine(&mem[off]);   // 事前リンク済みアドレスへ O(1) ジャンプ
-    else nextTok();
-    return 0;
-  }
-  uint16_t target = 0;
-  int val = expectUint(&target);
+  uint8_t *dest = NULL;
+  int val = readJumpTarget(&dest);
   if (val) return val;
-  if (executeMode) {
-    if (target == 0) return ERROR_BAD_LINE_NUM;
-    gotoLine(findJumpTarget(target));
-  }
+  if (executeMode) gotoLine(dest);
   return 0;
 }
 
 static int parse_GOSUB() {
   nextTok();
   uint8_t *dest = NULL;
-  if (curToken == PCODE_LINE_ADDR) {
-    uint16_t off = rd16(tokenBuffer);
-    tokenBuffer += 2;
-    nextTok();
-    dest = &mem[off];
-  } else {
-    uint16_t target = 0;
-    int val = expectUint(&target);
-    if (val) return val;
-    if (executeMode) {
-      if (target == 0) return ERROR_BAD_LINE_NUM;
-      dest = findJumpTarget(target);
-    }
-  }
+  int val = readJumpTarget(&dest);
+  if (val) return val;
   if (executeMode) {
-    uint16_t lineOff, tokOff;
+    uint16_t lineOff;
+    uint8_t tokOff;
     getNextStmtPos(&lineOff, &tokOff);
     if (!gosubStackPush(lineOff, tokOff)) return ERROR_OUT_OF_MEMORY;
     gotoLine(dest);
@@ -1662,15 +1808,15 @@ static int parse_PAUSE() {
   int val = expectNumber(&f);
   if (val) return val;
   if (executeMode) {
+    if (!(f >= 0.0f && f <= 2147483647.0f)) return ERROR_BAD_PARAMETER;
     long ms = (long)f;
-    if (ms < 0) return ERROR_BAD_PARAMETER;
     host_showBuffer();
-    host_sleep(ms);
+    if (host_sleep(ms)) return ERROR_BREAK_PRESSED;
   }
   return 0;
 }
 
-static __attribute__((noinline)) int parse_LIST() {
+static int parse_LIST() {
   nextTok();
   uint16_t first = 0, last = 0;
   if (curToken != TOKEN_EOL && curToken != TOKEN_CMD_SEP) {
@@ -1693,26 +1839,7 @@ static __attribute__((noinline)) int parse_PRINT() {
   nextTok();
   bool newLine = true;
   while (curToken != TOKEN_EOL && curToken != TOKEN_CMD_SEP) {
-    // 単独の文字列リテラルは計算スタックへコピーせず直接出力する高速パス
-    if (curToken == TOKEN_STRING) {
-      const char *s = (const char *)tokenBuffer;
-      size_t slen = strlen(s) + 1;
-      uint8_t peek = tokenBuffer[slen];
-      if (peek == TOKEN_EOL || peek == TOKEN_CMD_SEP || peek == TOKEN_SEMICOLON) {
-        tokenBuffer += slen;
-        nextTok();
-        if (executeMode) {
-          host_outputString(s);
-          newLine = true;
-        }
-        if (curToken == TOKEN_SEMICOLON) {
-          newLine = false;
-          nextTok();
-        }
-        continue;
-      }
-    }
-
+    // 文字列リテラル／文字列変数は stackPushStrRef によりゼロコピーで出力される
     float num = 0.0f;
     int val = parseExpression(&num);
     if (val & ERROR_MASK) return val;
@@ -1746,6 +1873,8 @@ static int parseTwoIntCmd() {
   val = expectNumber(&f2);
   if (val) return val;
   if (executeMode) {
+    if (!floatInU16(f1, 0, 255) || !floatInU16(f2, 0, 255))
+      return ERROR_BAD_PARAMETER;
     uint8_t first = (uint8_t)f1;
     uint8_t second = (uint8_t)f2;
     switch (op) {
@@ -1765,18 +1894,30 @@ static int parseTwoIntCmd() {
   return 0;
 }
 
+// INPUT 文の 1 行読み込み共通ヘルパ（execFastSlotAssign / parseAssignment 共用）
+static __attribute__((noinline)) int readInputValue(bool isStr, float *numOut) {
+  char *inputStr = host_readLine(true);
+  if (!inputStr) return ERROR_BREAK_PRESSED;
+  if (isStr) {
+    if (!stackPushStr(inputStr)) return ERROR_OUT_OF_MEMORY;
+  } else {
+    *numOut = host_strToFloat(inputStr);
+  }
+  host_newLine();
+  host_showBuffer();
+  return 0;
+}
+
 // P-CODE リンク済み単純数値変数への高速代入（線形探索・スタック操作なし）
 static int execFastSlotAssign(bool inputStmt) {
   uint8_t *sp = slotPtr(curToken & PCODE_VAR_MASK);
-  tokenBuffer += sp[6];                     // 変数名をスキップ
+  tokenBuffer += slotNameLen(sp);           // 変数名をスキップ
   nextTok();
   float num = 0.0f;
   if (inputStmt) {
     if (executeMode) {
-      char *inputStr = host_readLine();
-      num = host_strToFloat(inputStr);
-      host_newLine();
-      host_showBuffer();
+      int err = readInputValue(false, &num);
+      if (err) return err;
     }
   } else {
     if (curToken != TOKEN_EQUALS) return ERROR_UNEXPECTED_TOKEN;
@@ -1786,7 +1927,7 @@ static int execFastSlotAssign(bool inputStmt) {
   }
   if (executeMode) {
     wrf(sp, num);
-    sp[7] |= SLOT_INIT;
+    sp[5] |= SLOT_INIT;
   }
   return 0;
 }
@@ -1813,14 +1954,8 @@ static __attribute__((noinline)) int parseAssignment(bool inputStmt) {
   }
   if (inputStmt) {
     if (executeMode) {
-      char *inputStr = host_readLine();
-      if (isStr) {
-        if (!stackPushStr(inputStr)) return ERROR_OUT_OF_MEMORY;
-      } else {
-        num = host_strToFloat(inputStr);
-      }
-      host_newLine();
-      host_showBuffer();
+      int err = readInputValue(isStr, &num);
+      if (err) return err;
     }
     val = isStr ? TYPE_STRING : TYPE_NUMBER;
   } else {
@@ -1855,6 +1990,18 @@ static __attribute__((noinline)) int parseAssignment(bool inputStmt) {
   return 0;
 }
 
+// 定数行番号トークン（TOKEN_BYTE / TOKEN_WORD / TOKEN_INTEGER）を読み取る共通補助関数
+static __attribute__((noinline)) int readConstLineNum(uint16_t *out) {
+  if (curToken == TOKEN_INTEGER) return ERROR_LINE_NUM_TOO_BIG;
+  if (curToken == TOKEN_BYTE) {
+    *out = *tokenBuffer++;
+  } else {
+    *out = rd16(tokenBuffer);
+    tokenBuffer += 2;
+  }
+  return 0;
+}
+
 // IF 条件 THEN 文  または  IF 条件 THEN 行番号
 static int parse_IF() {
   nextTok();
@@ -1865,28 +2012,24 @@ static int parse_IF() {
   nextTok();
 
   // THEN 直後に定数行番号がある場合は暗黙の GOTO として扱う
-  if (curToken == PCODE_LINE_ADDR) {
-    uint16_t off = rd16(tokenBuffer);
-    tokenBuffer += 2;
-    if (executeMode) {
-      if (cond != 0.0f) gotoLine(&mem[off]);
-      else curToken = TOKEN_EOL;
+  if (curToken == PCODE_LINE_ADDR || curToken == TOKEN_BYTE ||
+      curToken == TOKEN_WORD || curToken == TOKEN_INTEGER) {
+    uint8_t *dest = NULL;
+    if (curToken == PCODE_LINE_ADDR) {
+      dest = &mem[rd16(tokenBuffer)];
+      tokenBuffer += 2;
     } else {
-      nextTok();
-    }
-    return 0;
-  }
-  if (curToken == TOKEN_BYTE || curToken == TOKEN_WORD || curToken == TOKEN_INTEGER) {
-    if (curToken == TOKEN_INTEGER) return ERROR_LINE_NUM_TOO_BIG;
-    uint16_t target = (curToken == TOKEN_BYTE) ? *tokenBuffer++ : rd16(tokenBuffer);
-    if (curToken == TOKEN_WORD) tokenBuffer += 2;
-    if (executeMode) {
-      if (cond != 0.0f) {
+      uint16_t target = 0;
+      val = readConstLineNum(&target);
+      if (val) return val;
+      if (executeMode && cond != 0.0f) {
         if (target == 0) return ERROR_BAD_LINE_NUM;
-        gotoLine(findJumpTarget(target));
-      } else {
-        curToken = TOKEN_EOL;
+        dest = findJumpTarget(target);
       }
+    }
+    if (executeMode) {
+      if (cond != 0.0f) gotoLine(dest);
+      else curToken = TOKEN_EOL;
     } else {
       nextTok();
     }
@@ -1903,12 +2046,14 @@ static int parse_FOR() {
   float start = 0.0f, end = 0.0f, step = 1.0f;
   nextTok();
 
+  int8_t slot = -1;
   uint8_t *sp = NULL;
   const uint8_t *name = NULL;
   uint8_t len = 0;
   if (IS_PCODE_VAR(curToken)) {
-    sp = slotPtr(curToken & PCODE_VAR_MASK);
-    tokenBuffer += sp[6];
+    slot = (int8_t)(curToken & PCODE_VAR_MASK);
+    sp = slotPtr((uint8_t)slot);
+    tokenBuffer += slotNameLen(sp);
     nextTok();
   } else if (curToken == TOKEN_IDENT) {
     bool isStr;
@@ -1933,21 +2078,22 @@ static int parse_FOR() {
   }
 
   if (executeMode) {
-    uint16_t lineOff, tokOff;
+    uint16_t lineOff;
+    uint8_t tokOff;
     getNextStmtPos(&lineOff, &tokOff);
-    if (!sp && numSlots > 0) {
-      int8_t s = findNumSlot(name, len);
-      if (s >= 0) sp = slotPtr((uint8_t)s);
+    if (slot < 0 && numSlots > 0) {
+      slot = findNumSlot(name, len);
+      if (slot >= 0) sp = slotPtr((uint8_t)slot);
     }
     if (sp) {
-      uint8_t *fp = allocSlotForFrame(sp);
+      uint8_t *fp = allocSlotForFrame((uint8_t)slot);
       if (!fp) return ERROR_OUT_OF_MEMORY;
       wrf(sp, start);
-      sp[7] |= SLOT_INIT | SLOT_FOR_ACTIVE;
+      sp[5] |= SLOT_INIT | SLOT_FOR_ACTIVE;
       wrf(fp, step);
       wrf(fp + 4, end);
       wr16(fp + 8, lineOff);
-      wr16(fp + 10, tokOff);
+      fp[10] = tokOff;
     } else {
       if (!storeDynForVariable(name, len, start, step, end, lineOff, tokOff))
         return ERROR_OUT_OF_MEMORY;
@@ -1956,30 +2102,37 @@ static int parse_FOR() {
   return 0;
 }
 
+// FOR ループ 1 ステップ更新（valPtr: float値, fp: [step(4)][end(4)][lineOff(2)][tokOff(1)]）
+// 継続なら resumeAt() を呼んで true、終了なら false を返す（スロット/動的 FOR 共用）
+static __attribute__((noinline)) bool advanceForLoop(uint8_t *valPtr, uint8_t *fp) {
+  float v = rdf(valPtr) + rdf(fp);
+  wrf(valPtr, v);
+  if ((fp[3] & 0x80) ? (v >= rdf(fp + 4)) : (v <= rdf(fp + 4))) {
+    resumeAt(rd16(fp + 8), fp[10]);
+    return true;
+  }
+  return false;
+}
+
 // スロット変数の FOR ループ 1 ステップ更新（P-CODE / 名前検索の両方で共用）
-static int stepSlotFor(uint8_t *sp) {
-  uint8_t flags = sp[7];
+static int stepSlotFor(uint8_t slot) {
+  uint8_t *sp = slotPtr(slot);
+  uint8_t flags = sp[5];
   if (!(flags & SLOT_INIT)) return ERROR_VARIABLE_NOT_FOUND;
   if (!(flags & SLOT_FOR_ACTIVE)) return ERROR_NEXT_WITHOUT_FOR;
-  uint8_t *fp = forFramePtr(flags >> 2);
-  float step = rdf(fp);
-  float end = rdf(fp + 4);
-  float v = rdf(sp) + step;
-  wrf(sp, v);
-  // IEEE 754 の符号ビット（fp[3] bit7）で step の正負を判定し、float 比較を 1 回削減する
-  if ((fp[3] & 0x80) ? (v >= end) : (v <= end))
-    resumeAt(rd16(fp + 8), rd16(fp + 10));
+  if (!advanceForLoop(sp, findSlotForFrame(slot)))
+    sp[5] &= ~SLOT_FOR_ACTIVE;
   return 0;
 }
 
 static int parse_NEXT() {
   nextTok();
   if (IS_PCODE_VAR(curToken)) {
-    // P-CODE 高速パス: スロット番号とフレーム番号で O(1) ループ更新・分岐
-    uint8_t *sp = slotPtr(curToken & PCODE_VAR_MASK);
-    tokenBuffer += sp[6];
+    // P-CODE 高速パス: スロット番号から直接ループ更新・分岐
+    uint8_t slot = curToken & PCODE_VAR_MASK;
+    tokenBuffer += slotNameLen(slotPtr(slot));
     nextTok();
-    return executeMode ? stepSlotFor(sp) : 0;
+    return executeMode ? stepSlotFor(slot) : 0;
   }
 
   if (curToken != TOKEN_IDENT) return ERROR_UNEXPECTED_TOKEN;
@@ -1991,17 +2144,13 @@ static int parse_NEXT() {
 
   if (executeMode) {
     int8_t s = findNumSlot(name, len);
-    if (s >= 0) return stepSlotFor(slotPtr((uint8_t)s));
+    if (s >= 0) return stepSlotFor((uint8_t)s);
     uint8_t *p = findVariable(name, len, VAR_TYPE_NUM | VAR_TYPE_FORNEXT);
     if (p == NULL) return ERROR_VARIABLE_NOT_FOUND;
     if (p[2] != VAR_TYPE_FORNEXT) return ERROR_NEXT_WITHOUT_FOR;
     uint8_t *d = p + 3 + len;
-    float step = rdf(d + 4);
-    float end = rdf(d + 8);
-    float v = rdf(d) + step;
-    wrf(d, v);
-    if ((step >= 0.0f && v <= end) || (step < 0.0f && v >= end))
-      resumeAt(rd16(d + 12), rd16(d + 14));
+    if (!advanceForLoop(d, d + 4))
+      p[2] = VAR_TYPE_NUM;
   }
   return 0;
 }
@@ -2024,46 +2173,48 @@ static __attribute__((noinline)) int parseLoadSaveCmd() {
   }
   if (!executeMode) return 0;
 
-  bool ok;
+#if EXTERNAL_EEPROM
+  char fileName[MAX_IDENT_LEN + 1];
+#endif
   if (gotFileName) {
 #if EXTERNAL_EEPROM
-    if (strlen(stackGetStr()) > MAX_IDENT_LEN) return ERROR_BAD_PARAMETER;
-    char fileName[MAX_IDENT_LEN + 1];
+    size_t nlen = strlen(stackGetStr());
+    if (nlen == 0 || nlen > MAX_IDENT_LEN) return ERROR_BAD_PARAMETER;
     strcpy(fileName, stackPopStr());
-    if (op == TOKEN_SAVE) {
-      bool wasLinked = tokensLinked;
-      unlinkTokens();                       // 保存時は標準トークンに戻して書き込む
-      ok = host_saveExtEEPROM(fileName);
-      if (wasLinked && curLine) linkTokensOnly();
-      return ok ? 0 : ERROR_OUT_OF_MEMORY;
-    }
-    if (op == TOKEN_DELETE)
-      return host_removeExtEEPROM(fileName) ? 0 : ERROR_BAD_PARAMETER;
-    prepareForEdit();
-    ok = host_loadExtEEPROM(fileName);
 #else
     return ERROR_BAD_PARAMETER;
 #endif
-  } else {
-    if (op == TOKEN_SAVE) {
-      bool wasLinked = tokensLinked;
-      unlinkTokens();
-      ok = host_saveProgram(autoexec);
-      if (wasLinked && curLine) linkTokensOnly();
-      return ok ? 0 : ERROR_OUT_OF_MEMORY;
-    }
-    if (op != TOKEN_LOAD)
-      return ERROR_UNEXPECTED_CMD;
-    prepareForEdit();
-    ok = host_loadProgram();
   }
 
+  if (op == TOKEN_SAVE) {
+    bool wasLinked = tokensLinked;
+    unlinkTokens();                         // 保存時は標準トークンに戻して書き込む
+    bool ok;
+#if EXTERNAL_EEPROM
+    ok = gotFileName ? host_saveExtEEPROM(fileName) : host_saveProgram(autoexec);
+#else
+    ok = host_saveProgram(autoexec);
+#endif
+    if (wasLinked && curLine) linkTokensOnly(false);
+    return ok ? 0 : ERROR_OUT_OF_MEMORY;
+  }
+  if (op == TOKEN_DELETE) {
+    if (!gotFileName) return ERROR_UNEXPECTED_CMD;
+#if EXTERNAL_EEPROM
+    return host_removeExtEEPROM(fileName) ? 0 : ERROR_BAD_PARAMETER;
+#else
+    return ERROR_BAD_PARAMETER;
+#endif
+  }
+  // TOKEN_LOAD
+  prepareForEdit();
+#if EXTERNAL_EEPROM
+  bool ok = gotFileName ? host_loadExtEEPROM(fileName) : host_loadProgram();
+#else
+  bool ok = host_loadProgram();
+#endif
   if (!ok) return ERROR_BAD_PARAMETER;
-  tokensLinked = false;
-  numSlots = 0;
-  numForFrames = 0;
-  sysSLOTSTART = sysFORSTART = sysVARSTART = MEMORY_SIZE;
-  clearRunState();
+  clearVarsAndSlots();
   if (curLine) endRun = true;
   return 0;
 }
@@ -2089,7 +2240,8 @@ static int parseSimpleCmd() {
         if (stopLineOff != DIRECT_LINE_OFF) resumeAt(stopLineOff, stopTokOff);
         break;
       case TOKEN_RETURN: {
-          uint16_t lineOff, tokOff;
+          uint16_t lineOff;
+          uint8_t tokOff;
           if (!gosubStackPop(&lineOff, &tokOff)) return ERROR_RETURN_WITHOUT_GOSUB;
           resumeAt(lineOff, tokOff);
         }
@@ -2104,11 +2256,7 @@ static int parseSimpleCmd() {
           uint8_t act = host_directoryExtEEPROM(selName);
           if (act) {
             if (!host_loadExtEEPROM(selName)) return ERROR_OUT_OF_MEMORY;
-            tokensLinked = false;
-            numSlots = 0;
-            numForFrames = 0;
-            sysSLOTSTART = sysFORSTART = sysVARSTART = MEMORY_SIZE;
-            clearRunState();
+            clearVarsAndSlots();
             if (act == 1) {
               host_outputProgMemString(loadedStr);
               host_outputString(selName);
@@ -2233,12 +2381,20 @@ static void clearRunState() {
   stopLineOff = DIRECT_LINE_OFF;
 }
 
+static __attribute__((noinline)) void clearVarsAndSlots() {
+  tokensLinked = false;
+  numSlots = 0;
+  numForFrames = 0;
+  sysSLOTSTART = sysFORSTART = sysVARSTART = MEMORY_SIZE;
+  invalidateVarCache();
+  clearRunState();
+}
+
 // ダイレクトモードの前回入力バッファを指していた FOR / GOSUB の戻り先を無効化する
 static void invalidateBufferPointers() {
-  for (uint8_t i = 0; i < numSlots; i++) {
-    uint8_t *sp = slotPtr(i);
-    if ((sp[7] & SLOT_FOR_ACTIVE) && rd16(forFramePtr(sp[7] >> 2) + 8) == DIRECT_LINE_OFF)
-      sp[7] &= ~SLOT_FOR_ACTIVE;
+  for (uint8_t *fp = &mem[sysFORSTART]; fp < &mem[sysSLOTSTART]; fp += FOR_FRAME_SIZE) {
+    if (rd16(fp + 8) == DIRECT_LINE_OFF)
+      slotPtr(fp[11])[5] &= ~SLOT_FOR_ACTIVE;
   }
   for (uint8_t *p = &mem[sysVARSTART]; p < &mem[sysFORSTART]; p += rd16(p)) {
     if (p[2] == VAR_TYPE_FORNEXT && rd16(p + 3 + nameLength(p + 3) + 12) == DIRECT_LINE_OFF)
@@ -2255,6 +2411,7 @@ static void invalidateBufferPointers() {
 
 uint8_t *getInputTokenBuf(int *availSize) {
   int avail = sysVARSTART - sysSTACKSTART;
+  if (avail > 255) avail = 255;             // 1B 相対 tokOff の安全上限に収める
   *availSize = (avail > 0) ? avail : 0;
   return &mem[sysSTACKSTART];
 }
@@ -2270,9 +2427,8 @@ int processInput(uint8_t *tokenBuf) {
   uint16_t gotLineNumber = 0;
   uint8_t *lineStartPtr = 0;
   if (curToken == TOKEN_BYTE || curToken == TOKEN_WORD || curToken == TOKEN_INTEGER) {
-    if (curToken == TOKEN_INTEGER) return ERROR_LINE_NUM_TOO_BIG;
-    gotLineNumber = (curToken == TOKEN_BYTE) ? *tokenBuffer++ : rd16(tokenBuffer);
-    if (curToken == TOKEN_WORD) tokenBuffer += 2;
+    int lerr = readConstLineNum(&gotLineNumber);
+    if (lerr) return lerr;
     if (gotLineNumber == 0) return ERROR_BAD_LINE_NUM;
     lineStartPtr = tokenBuffer;
     nextTok();
@@ -2315,11 +2471,7 @@ int processInput(uint8_t *tokenBuf) {
 
 void reset() {
   sysPROGEND = 0;
-  tokensLinked = false;
-  numSlots = 0;
-  numForFrames = 0;
-  sysSLOTSTART = sysFORSTART = sysVARSTART = MEMORY_SIZE;
-  clearRunState();
+  clearVarsAndSlots();
   memset(&mem[0], 0, MEMORY_SIZE);
   lineNumber = 0;
 }
