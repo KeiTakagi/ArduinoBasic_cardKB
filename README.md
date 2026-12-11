@@ -1,7 +1,7 @@
 # ArduinoBasic_CardKB (v0.2.0) — CardKB + OLED 自作ポケコン
 
 [M5Stack](https://m5stack.com/) 用の CardKeyBoard と I2C OLED（128×32 / 128×64）で、Robin Edwards さんの [ArduinoBasic](https://github.com/robinhedwards/ArduinoBASIC) が動作する自作ポケットコンピュータです。  
-**In-Place P-CODE 実行エンジン**（6B 圧縮スロット・ゼロコピー文字列参照・差分区間 OLED 描画）、**CardKB ハイブリッド修飾キー＆`TAB` 補完**、**外付け EEPROM 2 列ランチャー (`DIR`)**、さらにブラウザ上で動作する **Web シミュレータ & デバッガ（サンプル 29 本収録）** を同梱しています。
+**In-Place P-CODE 実行エンジン**（6B 圧縮スロット・ゼロコピー文字列参照・差分区間 OLED 描画）、**CardKB ハイブリッド修飾キー＆`TAB` 補完**、**外付け EEPROM 2 列ランチャー (`DIR`)**、さらにブラウザ上で動作する **Web シミュレータ & デバッガ（サンプル 31 本収録）** を同梱しています。
 
 [![pocket computer](./img/img001.jpg)](https://youtu.be/O71nmI2AG5k)
 
@@ -14,7 +14,7 @@
 | **[MANUAL.md](./MANUAL.md)** | ハードウェア構成・OLED/EEPROM 設定・CardKB 操作・言語仕様・トラブルシューティング |
 | **[BASIC_GUIDE.md](./BASIC_GUIDE.md)** | 初心者向け Arduino BASIC 全命令ガイド（実例サンプル付き） |
 | **[FLASHING.md](./FLASHING.md)** | Arduino IDE / `avrdude` / `avrdude-GUI`（USBasp 3.3V）実機書き込み・24LC256 一括書込手順 |
-| **[simulator/README.md](./simulator/README.md)** | Web シミュレータ & ステップデバッガの使い方（4 言語対応・EEPROM `.eep` 入出力・25 本サンプル） |
+| **[simulator/README.md](./simulator/README.md)** | Web シミュレータ & ステップデバッガの使い方（4 言語対応・EEPROM `.eep` 入出力・27 本サンプル） |
 | **[CHANGELOG.md](./CHANGELOG.md)** | リリースノート・変更履歴（`v0.2.0`） |
 
 ---
@@ -23,13 +23,13 @@
 
 1. **ブラウザで試す（Web シミュレータ）**
    - [simulator/index.html](./simulator/index.html) をブラウザで開くだけで実機互換環境が即起動します（サーバー不要・日本語既定 / 4 言語切替対応）。
-   - ミニゲーム 20 選・マンデルブロー集合 5 選・基本デモ 4 選（計 29 本）をそのまま実行・ステップデバッグできます。
+   - ミニゲーム 20 選・マンデルブロー集合 5 選・追加サンプル 2 選（3D迷路／ライフゲーム）・基本デモ 4 選（計 31 本）をそのまま実行・ステップデバッグできます。
 2. **実機へ書き込む（USBasp 3.3V）**
    - ビルド済み `.hex` を使う場合（詳細は [FLASHING.md](./FLASHING.md)）：
      ```powershell
      avrdude -c usbasp -p m328p -B 4 -U flash:w:ArduinoBasic_CardKB\ArduinoBasic_CardKB.ino.eightanaloginputs.hex:i
      ```
-   - 外付け EEPROM（24LC256）へサンプル 25 本を一括書き込みする場合は、`ExtEEPROM_GameLoader\ExtEEPROM_GameLoader.ino.eightanaloginputs.hex` を書き込んでベリファイ完了後に本体ファームウェアを書き戻してください。
+   - 外付け EEPROM（24LC256）へサンプル 27 本を一括書き込みする場合は、`ExtEEPROM_GameLoader\ExtEEPROM_GameLoader.ino.eightanaloginputs.hex` を書き込んでベリファイ完了後に本体ファームウェアを書き戻してください。
 
 ---
 
@@ -38,7 +38,7 @@
 ```text
 .
 ├── ArduinoBasic_CardKB/      # 実機ファームウェア本体（Arduino スケッチ & ビルド済み .hex）
-├── ExtEEPROM_GameLoader/     # 24LC256 向け 25 本一括書込スケッチ / .hex / .eep / .bin
+├── ExtEEPROM_GameLoader/     # 24LC256 向け 27 本一括書込スケッチ / .hex / .eep / .bin
 ├── simulator/                # Web シミュレータ & ステップデバッガ（index.html）
 ├── img/                      # 配線・IDE設定・実機写真
 ├── MANUAL.md                 # ユーザーマニュアル
